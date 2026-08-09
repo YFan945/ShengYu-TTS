@@ -1,0 +1,103 @@
+import { afterEach, describe, expect, it } from "vitest";
+import { createServer, type Server } from "node:http";
+import { once } from "node:events";
+import { detectAudioKind, validateCloneSample } from "@/lib/audio-validation";
+import { pcm16ToWav, resolveDataPath, wavDurationMs } from "@/lib/storage";
+import { buildMimoPayload, generateSpeech, readAudioStream } from "@/lib/mimo";
+import type { GenerationRequest } from "@/lib/types";
+import { SYSTEM_VOICES } from "@/lib/voice-catalog";
+import { isSafeBackupPath, trashPurgeAt, TRASH_RETENTION_MS } from "@/lib/workspace-rules";
+import { cloneVoiceSignature, normalizeVoiceText } from "@/lib/voice-dedup";
+
+describe("MiMo 请求映射", () => {
+  it("将预置音色的导演指令放在 user、正文放在 assistant", () => {
+    const request: GenerationRequest = { mode: "preset", text: "你好", direction: "温柔", voice: "冰糖", format: "wav" };
+    expect(buildMimoPayload(request)).toMatchObject({ model: "mimo-v2.5-tts", messages: [{ role: "user", content: "温柔" }, { role: "assistant", content: "你好" }], audio: { voice: "冰糖", format: "wav" } });
+  });
+
+  it("音色设计开启优化时允许省略试听文本", () => {
+    const request: GenerationRequest = { mode: "design", text: "", description: "年轻、清澈的男声", optimizeTextPreview: true, format: "mp3" };
+    expect(buildMimoPayload(request)).toMatchObject({ model: "mimo-v2.5-tts-voicedesign", messages: [{ role: "user" }], audio: { optimize_text_preview: true } });
+  });
+
+  it("克隆模型要求 Data URL，流式格式强制为 pcm16", () => {
+    const request: GenerationRequest = { mode: "clone", text: "测试", direction: "沉稳", voiceAssetId: "voice-1", format: "wav" };
+    expect(buildMimoPayload(request, "data:audio/wav;base64,AAAA", true)).toMatchObject({ model: "mimo-v2.5-tts-voiceclone", stream: true, audio: { format: "pcm16", voice: "data:audio/wav;base64,AAAA" } });
+    expect(() => buildMimoPayload(request)).toThrow("缺少克隆音色样本");
+  });
+});
+
+describe("音频与文件安全", () => {
+  it("通过文件签名识别 WAV 和 MP3", () => {
+    expect(detectAudioKind(Buffer.from("RIFF0000WAVE"))?.mime).toBe("audio/wav");
+    expect(detectAudioKind(Buffer.from("ID3foobar"))?.mime).toBe("audio/mpeg");
+    expect(() => validateCloneSample(Buffer.from("not audio"))).toThrow("仅支持真实的 MP3 或 WAV");
+  });
+
+  it("将 PCM16 包装成标准 WAV", () => {
+    const wav = pcm16ToWav(Buffer.from([0, 0, 1, 0]));
+    expect(wav.subarray(0, 4).toString()).toBe("RIFF");
+    expect(wav.subarray(8, 12).toString()).toBe("WAVE");
+    expect(wav.readUInt32LE(40)).toBe(4);
+    expect(wavDurationMs(pcm16ToWav(Buffer.alloc(48000)))).toBe(1000);
+  });
+
+  it("阻止数据目录穿越", () => {
+    expect(() => resolveDataPath("../secret.txt")).toThrow("超出数据目录");
+  });
+});
+
+describe("系统音色与本地数据规则", () => {
+  it("提供 9 个官方预置和 12 个内置设计音色", () => {
+    expect(SYSTEM_VOICES).toHaveLength(21);
+    expect(SYSTEM_VOICES.filter((item) => item.kind === "preset")).toHaveLength(9);
+    expect(SYSTEM_VOICES.filter((item) => item.kind === "design")).toHaveLength(12);
+    expect(new Set(SYSTEM_VOICES.map((item) => item.id)).size).toBe(21);
+  });
+
+  it("回收站保留七天并拒绝备份路径穿越", () => {
+    expect(trashPurgeAt(100)).toBe(100 + TRASH_RETENTION_MS);
+    expect(isSafeBackupPath("audio/work.wav")).toBe(true);
+    expect(isSafeBackupPath("../secret.txt")).toBe(false);
+    expect(isSafeBackupPath("C:\\secret.txt")).toBe(false);
+  });
+});
+
+describe("音色重复保存规则", () => {
+  it("忽略首尾空格、连续空白和全角字符差异", () => {
+    expect(normalizeVoiceText("  年轻　清澈\n女声  ")).toBe("年轻 清澈 女声");
+  });
+
+  it("相同样本和提示内容生成相同克隆音色签名", () => {
+    const fields = { name: "我的声音", description: "纪录片", previewText: "你好" };
+    expect(cloneVoiceSignature(Buffer.from("audio"), fields)).toBe(cloneVoiceSignature(Buffer.from("audio"), { ...fields, name: " 我的声音 " }));
+    expect(cloneVoiceSignature(Buffer.from("other"), fields)).not.toBe(cloneVoiceSignature(Buffer.from("audio"), fields));
+  });
+});
+
+describe("MiMo 响应集成", () => {
+  let server: Server | undefined;
+  afterEach(() => { server?.close(); delete process.env.MIMO_API_KEY; delete process.env.MIMO_API_BASE; });
+
+  it("遇到 429 会退避重试并解析非流式 Base64", async () => {
+    let requests = 0;
+    server = createServer((req, res) => {
+      if (req.url !== "/v1/chat/completions") return res.end();
+      requests += 1;
+      if (requests === 1) { res.writeHead(429); res.end("slow down"); return; }
+      res.setHeader("Content-Type", "application/json"); res.end(JSON.stringify({ choices: [{ message: { audio: { data: Buffer.from("audio").toString("base64") } } }], usage: { total_tokens: 3 } }));
+    });
+    server.listen(0, "127.0.0.1"); await once(server, "listening");
+    const address = server.address(); if (!address || typeof address === "string") throw new Error("server failed");
+    process.env.MIMO_API_KEY = "test"; process.env.MIMO_API_BASE = `http://127.0.0.1:${address.port}/v1`;
+    const result = await generateSpeech({ mode: "preset", text: "测试", direction: "", voice: "冰糖", format: "wav" });
+    expect(result.bytes.toString()).toBe("audio"); expect(requests).toBe(2);
+  });
+
+  it("解析 SSE 中的音频块并忽略 DONE", async () => {
+    const encoded = Buffer.from("pcm").toString("base64");
+    const response = new Response(`data: ${JSON.stringify({ choices: [{ delta: { audio: { data: encoded } } }] })}\n\ndata: [DONE]\n\n`, { headers: { "Content-Type": "text/event-stream" } });
+    const chunks: string[] = []; for await (const chunk of readAudioStream(response)) chunks.push(chunk);
+    expect(chunks).toEqual([encoded]);
+  });
+});

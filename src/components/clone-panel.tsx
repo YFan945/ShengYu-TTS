@@ -1,0 +1,108 @@
+"use client";
+
+import { useRef, useState } from "react";
+import { CheckCircle2, FileAudio, Mic, Square, Upload } from "lucide-react";
+import { encodeWav, normalizeAudioFile } from "@/lib/browser-audio";
+import { InlineAudioPreview } from "@/components/inline-audio-preview";
+
+export function ClonePanel({ onCreated }: { onCreated: (id?: string) => void }) {
+  const [file, setFile] = useState<File | null>(null);
+  const [duration, setDuration] = useState(0);
+  const [name, setName] = useState("");
+  const [description, setDescription] = useState("");
+  const [previewText, setPreviewText] = useState("你好，这里是声屿。愿这段声音，为你的故事带来恰到好处的温度。");
+  const [consent, setConsent] = useState(false);
+  const [recording, setRecording] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [saveLocked, setSaveLocked] = useState(false);
+  const [message, setMessage] = useState("");
+  const [feedback, setFeedback] = useState<{ tone: "success" | "warning"; text: string } | null>(null);
+  const recorderRef = useRef<{ stream: MediaStream; context: AudioContext; processor: ScriptProcessorNode; chunks: Float32Array[] } | null>(null);
+  const saveGuardRef = useRef(false);
+
+  async function prepare(selected: File) {
+    setMessage("正在分析并裁剪首尾静音…");
+    try {
+      const normalized = await normalizeAudioFile(selected);
+      if (Math.ceil(normalized.file.size / 3) * 4 > 10 * 1024 * 1024) throw new Error("处理后的 Base64 仍超过 10 MB，请缩短样本");
+      setFile(normalized.file); setDuration(normalized.duration); setMessage("样本已就绪");
+      if (!name) setName(selected.name.replace(/\.[^.]+$/, ""));
+    } catch (error) { setMessage(error instanceof Error ? error.message : "无法解析音频"); }
+  }
+
+  async function startRecording() {
+    const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    const context = new AudioContext();
+    const source = context.createMediaStreamSource(stream);
+    const processor = context.createScriptProcessor(4096, 1, 1);
+    const chunks: Float32Array[] = [];
+    processor.onaudioprocess = (event) => chunks.push(new Float32Array(event.inputBuffer.getChannelData(0)));
+    source.connect(processor); processor.connect(context.destination);
+    recorderRef.current = { stream, context, processor, chunks };
+    setRecording(true); setMessage("正在录音，请保持环境安静");
+  }
+
+  async function stopRecording() {
+    const recorder = recorderRef.current;
+    if (!recorder) return;
+    recorder.processor.disconnect(); recorder.stream.getTracks().forEach((track) => track.stop());
+    const length = recorder.chunks.reduce((sum, chunk) => sum + chunk.length, 0);
+    const joined = new Float32Array(length); let offset = 0;
+    recorder.chunks.forEach((chunk) => { joined.set(chunk, offset); offset += chunk.length; });
+    const blob = encodeWav([joined], recorder.context.sampleRate);
+    await recorder.context.close(); recorderRef.current = null; setRecording(false);
+    await prepare(new File([blob], `我的录音-${Date.now()}.wav`, { type: "audio/wav" }));
+  }
+
+  function showFeedback(next: { tone: "success" | "warning"; text: string }) {
+    setFeedback(next);
+    window.setTimeout(() => setFeedback((current) => current?.text === next.text ? null : current), 3200);
+  }
+
+  async function submit() {
+    if (saveGuardRef.current || busy || saveLocked) return;
+    if (!file || !name || !consent) { setMessage("请准备样本、填写名称并确认授权"); return; }
+    saveGuardRef.current = true;
+    setBusy(true); setMessage("正在保存音色样本…");
+    try {
+      const form = new FormData();
+      form.set("file", file); form.set("name", name); form.set("description", description); form.set("previewText", previewText); form.set("consent", "true");
+      const response = await fetch("/api/voices/clone", { method: "POST", body: form });
+      const body = await response.json().catch(() => ({}));
+      if (!response.ok) {
+        const text = body.error || "克隆音色保存失败，请检查后重试。";
+        setMessage(text); showFeedback({ tone: "warning", text });
+        return;
+      }
+      setSaveLocked(true);
+      window.setTimeout(() => setSaveLocked(false), 1000);
+      setMessage("克隆音色已成功保存");
+      showFeedback({ tone: "success", text: "克隆音色已成功保存到音色库。" });
+      setFile(null); setName(""); setDescription(""); setConsent(false); onCreated(body.id);
+    } catch {
+      const text = "克隆音色保存失败，请检查网络后重试。";
+      setMessage(text); showFeedback({ tone: "warning", text });
+    } finally {
+      saveGuardRef.current = false;
+      setBusy(false);
+    }
+  }
+
+  return (
+    <section className="clone-builder" aria-labelledby="clone-title">
+      <div className="section-heading"><div><span className="eyebrow">声音样本</span><h3 id="clone-title">创建克隆音色</h3></div><FileAudio size={21} /></div>
+      <div className="clone-actions">
+        <label className="upload-button"><Upload size={17} />上传 MP3 / WAV<input type="file" accept="audio/mpeg,audio/mp3,audio/wav" onChange={(event) => event.target.files?.[0] && prepare(event.target.files[0])} /></label>
+        <button type="button" className={recording ? "record-button recording" : "record-button"} onClick={recording ? stopRecording : startRecording}>
+          {recording ? <Square size={16} /> : <Mic size={17} />}{recording ? "停止录音" : "直接录音"}
+        </button>
+      </div>
+      {file && <div className="sample-preview"><CheckCircle2 size={18} /><div><strong>{file.name}</strong><span>{duration.toFixed(1)} 秒 · {(file.size / 1024 / 1024).toFixed(2)} MB · 已裁剪静音</span></div><audio controls src={URL.createObjectURL(file)} /></div>}
+      <div className="field-grid two"><label>音色名称<input value={name} onChange={(e) => setName(e.target.value)} placeholder="例如：我的旁白声" /></label><label>使用备注<input value={description} onChange={(e) => setDescription(e.target.value)} placeholder="适合纪录片与长文朗读" /></label></div>
+      <label className="clone-preview-text">试听文案<input value={previewText} onChange={(e) => setPreviewText(e.target.value)} /></label>
+      <label className="consent"><input type="checkbox" checked={consent} onChange={(e) => setConsent(e.target.checked)} /><span>我确认已获得声音本人明确授权，并仅将样本用于合法用途。</span></label>
+      <div className="form-footer"><span className="helper-text" role="status">{message}</span><div className="form-actions"><InlineAudioPreview disabled={!file || !consent || !previewText || busy} request={() => { const form = new FormData(); if (file) form.set("file", file); form.set("text", previewText); return fetch("/api/voices/clone/preview", { method: "POST", body: form }); }} /><button className="button secondary" type="button" disabled={busy || saveLocked} onClick={submit}>{busy ? "正在保存" : saveLocked ? "保存成功" : "保存到音色库"}</button></div></div>
+      {feedback && <div className={`feedback-toast ${feedback.tone}`} role="status" aria-live="polite">{feedback.text}</div>}
+    </section>
+  );
+}

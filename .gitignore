@@ -1,0 +1,13 @@
+node_modules/
+.next/
+out/
+coverage/
+.env*
+!.env.example
+data/audio/*
+data/voices/*
+data/*.db*
+output/playwright/
+output/launcher/
+.playwright-cli/
+*.tsbuildinfo

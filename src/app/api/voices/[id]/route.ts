@@ -1,0 +1,37 @@
+import { and, eq } from "drizzle-orm";
+import { NextResponse } from "next/server";
+import { db } from "@/lib/db";
+import { consentRecords, generations, voiceAssets } from "@/lib/db/schema";
+import { deleteDataFile } from "@/lib/storage";
+
+export const runtime = "nodejs";
+
+export async function PATCH(request: Request, { params }: { params: Promise<{ id: string }> }) {
+  const { id } = await params;
+  const body = await request.json() as { favorite?: boolean; name?: string };
+  const values: { favorite?: boolean; name?: string } = {};
+  if (typeof body.favorite === "boolean") values.favorite = body.favorite;
+  const current = (await db.select().from(voiceAssets).where(eq(voiceAssets.id, id)).limit(1))[0];
+  if (!current) return NextResponse.json({ error: "音色不存在" }, { status: 404 });
+  if (typeof body.name === "string" && body.name.trim() && !current.protected) values.name = body.name.trim().slice(0, 80);
+  if (!Object.keys(values).length) return NextResponse.json({ error: "没有可更新的字段" }, { status: 400 });
+  await db.update(voiceAssets).set(values).where(eq(voiceAssets.id, id));
+  return NextResponse.json({ ok: true });
+}
+
+export async function DELETE(request: Request, { params }: { params: Promise<{ id: string }> }) {
+  const { id } = await params;
+  const asset = (await db.select().from(voiceAssets).where(eq(voiceAssets.id, id)).limit(1))[0];
+  if (!asset) return NextResponse.json({ error: "音色不存在" }, { status: 404 });
+  if (asset.protected) return NextResponse.json({ error: "系统精选音色不能删除" }, { status: 403 });
+  const force = new URL(request.url).searchParams.get("force") === "true";
+  const linked = await db.select({ id: generations.id }).from(generations).where(and(eq(generations.voiceAssetId, id), eq(generations.status, "completed"))).limit(1);
+  if (linked.length && !force) return NextResponse.json({ error: "该音色仍有关联作品，确认后可强制删除样本。", requiresConfirmation: true }, { status: 409 });
+  db.transaction((tx) => {
+    tx.delete(consentRecords).where(eq(consentRecords.voiceAssetId, id)).run();
+    tx.delete(voiceAssets).where(eq(voiceAssets.id, id)).run();
+  });
+  await deleteDataFile(asset.samplePath);
+  await deleteDataFile(asset.previewAudioPath);
+  return new NextResponse(null, { status: 204 });
+}

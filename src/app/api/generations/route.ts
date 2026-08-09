@@ -1,0 +1,57 @@
+import { NextResponse } from "next/server";
+import { synthesisRequestSchema } from "@/lib/types";
+import { createGeneration, getGeneration, listGenerations, toGenerationDto, updateGeneration } from "@/lib/generation-store";
+import { generateSpeech, MimoApiError, modelForMode } from "@/lib/mimo";
+import { generationQueue } from "@/lib/queue";
+import { pcm16ToWav, saveGeneratedAudio } from "@/lib/storage";
+import { resolveCloneVoice } from "@/lib/clone-voice";
+import { getVoice, resolveSynthesisRequest, voiceSnapshot } from "@/lib/voice-store";
+import { purgeExpired } from "@/lib/workspace";
+
+export const runtime = "nodejs";
+export const dynamic = "force-dynamic";
+
+export async function GET(request: Request) {
+  await purgeExpired();
+  const params = new URL(request.url).searchParams;
+  const rows = await listGenerations({
+    mode: params.get("mode") || undefined,
+    status: params.get("status") || undefined,
+    projectId: params.get("projectId") || undefined,
+    from: params.get("from") ? Number(params.get("from")) : undefined,
+    to: params.get("to") ? Number(params.get("to")) : undefined,
+    query: params.get("query") || undefined,
+    trash: params.get("trash") === "true",
+  });
+  return NextResponse.json(rows.map(toGenerationDto));
+}
+
+export async function POST(request: Request) {
+  const parsed = synthesisRequestSchema.safeParse(await request.json());
+  if (!parsed.success) return NextResponse.json({ error: parsed.error.issues[0]?.message || "生成参数无效" }, { status: 400 });
+  const voice = await getVoice(parsed.data.voiceAssetId);
+  if (!voice) return NextResponse.json({ error: "所选音色不存在或已删除" }, { status: 404 });
+  const input = resolveSynthesisRequest(parsed.data, voice);
+  const id = crypto.randomUUID();
+  const model = modelForMode(input.mode);
+  await createGeneration(id, input, model, input.format, voice.id, voiceSnapshot(voice));
+  const startedAt = Date.now();
+  const release = await generationQueue.acquire();
+  try {
+    await updateGeneration(id, { status: "running" });
+    const cloneVoice = input.mode === "clone" ? await resolveCloneVoice(input.voiceAssetId) : undefined;
+    const result = await generateSpeech(input, cloneVoice);
+    const storedBytes = input.format === "pcm16" ? pcm16ToWav(result.bytes) : result.bytes;
+    const audioPath = await saveGeneratedAudio(id, storedBytes, input.format);
+    const { wavDurationMs } = await import("@/lib/storage");
+    await updateGeneration(id, { status: "completed", audioPath, durationMs: input.format === "mp3" ? null : wavDurationMs(storedBytes), usageJson: JSON.stringify(result.usage), elapsedMs: Date.now() - startedAt });
+    const row = await getGeneration(id);
+    return NextResponse.json(row ? toGenerationDto(row) : { id, status: "completed", audioUrl: `/api/generations/${id}/audio` }, { status: 201 });
+  } catch (error) {
+    const message = error instanceof Error ? error.message : "生成失败";
+    await updateGeneration(id, { status: "failed", error: message, elapsedMs: Date.now() - startedAt });
+    return NextResponse.json({ error: message, generationId: id }, { status: error instanceof MimoApiError ? error.status : 500 });
+  } finally {
+    release();
+  }
+}
