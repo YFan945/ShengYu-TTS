@@ -8,13 +8,15 @@ export const runtime = "nodejs";
 
 export async function PATCH(request: Request, { params }: { params: Promise<{ id: string }> }) {
   const { id } = await params;
-  const body = await request.json() as { favorite?: boolean; name?: string };
-  const values: { favorite?: boolean; name?: string } = {};
+  const body = await request.json() as { favorite?: boolean; name?: string; description?: string };
+  const values: { favorite?: boolean; name?: string; description?: string; updatedAt?: number } = {};
   if (typeof body.favorite === "boolean") values.favorite = body.favorite;
   const current = (await db.select().from(voiceAssets).where(eq(voiceAssets.id, id)).limit(1))[0];
   if (!current) return NextResponse.json({ error: "音色不存在" }, { status: 404 });
   if (typeof body.name === "string" && body.name.trim() && !current.protected) values.name = body.name.trim().slice(0, 80);
+  if (typeof body.description === "string" && !current.protected) values.description = body.description.trim().slice(0, 800);
   if (!Object.keys(values).length) return NextResponse.json({ error: "没有可更新的字段" }, { status: 400 });
+  values.updatedAt = Date.now();
   await db.update(voiceAssets).set(values).where(eq(voiceAssets.id, id));
   return NextResponse.json({ ok: true });
 }

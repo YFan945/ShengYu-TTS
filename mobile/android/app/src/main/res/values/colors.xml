@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="canvas">#F6F7FB</color>
+    <color name="surface">#FFFFFF</color>
+    <color name="surface_muted">#F2F4F8</color>
+    <color name="surface_strong">#E8EBF2</color>
+    <color name="ink">#20242F</color>
+    <color name="muted">#707788</color>
+    <color name="faint">#969DAB</color>
+    <color name="iris">#6C5CE7</color>
+    <color name="iris_hover">#5848D5</color>
+    <color name="iris_soft">#EFEDFF</color>
+    <color name="mint">#42B7A0</color>
+    <color name="mint_dark">#248474</color>
+    <color name="success_soft">#E7F2ED</color>
+    <color name="sky">#4E7FC6</color>
+    <color name="sky_soft">#E9F1FC</color>
+    <color name="border">#E1E5EE</color>
+    <color name="border_strong">#CFD5E1</color>
+    <color name="error">#B34A3E</color>
+    <color name="danger_soft">#FAE8E5</color>
+    <color name="ochre">#C98235</color>
+    <color name="ochre_soft">#FFF1DF</color>
+</resources>

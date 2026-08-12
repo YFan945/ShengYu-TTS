@@ -2,9 +2,10 @@
 
 import { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
-import { BadgeCheck, Heart, Library, Search, Trash2 } from "lucide-react";
+import { BadgeCheck, Heart, Library, Pencil, Save, Search, Trash2, X } from "lucide-react";
 import { LoadingState } from "@/components/loading-state";
 import { VoicePreviewButton } from "@/components/voice-preview-button";
+import { SampleAudioButton } from "@/components/sample-audio-button";
 import type { VoiceAssetDto } from "@/lib/types";
 
 const filters = [
@@ -26,6 +27,9 @@ export function LibraryClient() {
   const [query, setQuery] = useState("");
   const [message, setMessage] = useState("");
   const [loading, setLoading] = useState(true);
+  const [editing, setEditing] = useState<VoiceAssetDto | null>(null);
+  const [editName, setEditName] = useState("");
+  const [editDescription, setEditDescription] = useState("");
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -52,6 +56,23 @@ export function LibraryClient() {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ favorite: !item.favorite }),
     });
+    await load();
+  }
+
+  function beginEdit(item: VoiceAssetDto) {
+    setEditing(item); setEditName(item.name); setEditDescription(item.description);
+  }
+
+  async function saveEdit() {
+    if (!editing || !editName.trim()) return;
+    const response = await fetch(`/api/voices/${editing.id}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ name: editName, description: editDescription }),
+    });
+    const body = await response.json().catch(() => ({}));
+    setMessage(response.ok ? "音色名称和备注已更新" : body.error || "修改失败");
+    if (response.ok) setEditing(null);
     await load();
   }
 
@@ -84,12 +105,13 @@ export function LibraryClient() {
               <p>{item.description}</p>
               <div className="record-tags">{item.tags.slice(0, 3).map((tag) => <em key={tag}>{tag}</em>)}</div>
               <div className="asset-meta">{item.kind === "clone" && <span><BadgeCheck size={14} />授权已确认</span>}<time>{item.language === "en" ? "English" : "中文"}</time></div>
-              <div className="library-actions"><VoicePreviewButton voiceId={item.id} initialUrl={item.previewAudioUrl || item.sampleAudioUrl} compact /><Link href={`/?panel=synthesis&voiceId=${encodeURIComponent(item.id)}`}>用于创作</Link>{!item.protected && <button onClick={() => remove(item)} aria-label={`删除 ${item.name}`}><Trash2 size={16} /></button>}</div>
+              <div className="library-actions"><VoicePreviewButton voiceId={item.id} initialUrl={item.previewAudioUrl} compact />{item.kind === "clone" && item.sampleAudioUrl && <SampleAudioButton url={item.sampleAudioUrl} compact />}<Link href={`/?panel=synthesis&voiceId=${encodeURIComponent(item.id)}`}>用于创作</Link>{!item.protected && <button onClick={() => beginEdit(item)} aria-label={`修改 ${item.name}`} title="修改名称和备注"><Pencil size={16} /></button>}{!item.protected && <button onClick={() => remove(item)} aria-label={`删除 ${item.name}`}><Trash2 size={16} /></button>}</div>
             </article>
           ))}
         </div>
       )}
       {!loading && !visible.length && <div className="page-empty"><Library size={28} /><strong>没有找到匹配的音色</strong><span>调整分类或搜索词，也可以去创作台设计新声音。</span></div>}
+      {editing && <div className="detail-backdrop" onMouseDown={() => setEditing(null)}><aside className="voice-edit-dialog" onMouseDown={(event) => event.stopPropagation()} aria-label="修改音色信息"><button className="drawer-close" onClick={() => setEditing(null)} aria-label="关闭"><X /></button><span className="eyebrow">音色库管理</span><h2>修改名称与备注</h2><label>音色名称<input value={editName} maxLength={80} onChange={(event) => setEditName(event.target.value)} /></label><label>使用备注<textarea value={editDescription} maxLength={800} onChange={(event) => setEditDescription(event.target.value)} placeholder="记录适合的场景、情绪或用途" /></label><button className="button primary" disabled={!editName.trim()} onClick={saveEdit}><Save size={16} />保存修改</button></aside></div>}
     </div>
   );
 }

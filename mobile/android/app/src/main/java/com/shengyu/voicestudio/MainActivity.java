@@ -1,0 +1,1482 @@
+package com.shengyu.voicestudio;
+
+import android.Manifest;
+import android.app.Activity;
+import android.app.AlertDialog;
+import android.content.ContentResolver;
+import android.content.ContentValues;
+import android.content.Intent;
+import android.content.SharedPreferences;
+import android.database.Cursor;
+import android.media.MediaPlayer;
+import android.media.MediaMetadataRetriever;
+import android.media.AudioAttributes;
+import android.media.AudioFormat;
+import android.media.AudioTrack;
+import android.net.Uri;
+import android.os.Bundle;
+import android.os.Environment;
+import android.os.Handler;
+import android.os.Looper;
+import android.content.pm.PackageManager;
+import android.provider.MediaStore;
+import android.provider.OpenableColumns;
+import android.security.keystore.KeyGenParameterSpec;
+import android.security.keystore.KeyProperties;
+import android.text.InputType;
+import android.text.TextWatcher;
+import android.util.Base64;
+import android.view.View;
+import android.view.ViewGroup;
+import android.widget.ArrayAdapter;
+import android.widget.Button;
+import android.widget.CheckBox;
+import android.widget.EditText;
+import android.widget.ProgressBar;
+import android.widget.RadioGroup;
+import android.widget.Spinner;
+import android.widget.TextView;
+import android.widget.Toast;
+import android.widget.ScrollView;
+import android.widget.LinearLayout;
+
+import org.json.JSONArray;
+import org.json.JSONException;
+import org.json.JSONObject;
+
+import java.io.ByteArrayOutputStream;
+import java.io.BufferedReader;
+import java.io.InputStreamReader;
+import java.io.File;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.net.HttpURLConnection;
+import java.net.URI;
+import java.net.URL;
+import java.nio.charset.StandardCharsets;
+import java.security.KeyStore;
+import java.security.MessageDigest;
+import java.text.SimpleDateFormat;
+import java.util.Date;
+import java.util.IdentityHashMap;
+import java.util.ArrayList;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.Locale;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+
+import javax.crypto.Cipher;
+import javax.crypto.KeyGenerator;
+import javax.crypto.SecretKey;
+import javax.crypto.spec.GCMParameterSpec;
+
+public class MainActivity extends Activity {
+    private static final int PICK_AUDIO_REQUEST = 42;
+    private static final int EXPORT_BACKUP_REQUEST = 43;
+    private static final int IMPORT_BACKUP_REQUEST = 44;
+    private static final int RECORD_AUDIO_REQUEST = 45;
+    private static final int EXPORT_AUDIO_REQUEST = 46;
+    private static final String DEFAULT_BASE = "https://api.xiaomimimo.com/v1";
+    private static final int MAX_CLONE_BASE64_BYTES = 10 * 1024 * 1024;
+
+    private final ExecutorService executor = Executors.newSingleThreadExecutor();
+    private SecurePreferences securePreferences;
+    private MobileStore mobileStore;
+    private EditText apiKeyInput;
+    private EditText baseUrlInput;
+    private EditText textInput;
+    private EditText projectTitleInput;
+    private EditText directionInput;
+    private EditText descriptionInput;
+    private Spinner voiceSpinner;
+    private EditText studioVoiceSearch;
+    private Spinner studioOriginFilter;
+    private Spinner studioLanguageFilter;
+    private Spinner studioGenderFilter;
+    private TextView selectedVoiceMeta;
+    private Button previewVoiceButton;
+    private EditText designAgeInput, designGenderInput, designTextureInput, designEmotionInput, designPaceInput, designRoleInput;
+    private TextView designWarning;
+    private Button previewDesignButton, saveDesignButton;
+    private EditText cloneNameInput, cloneNoteInput, clonePreviewTextInput;
+    private Button recordSampleButton, previewCloneButton, saveCloneButton, instantPreviewButton;
+    private View speechLabel, tagsCard, outputResultPanel, currentResultCard, recentVersionsCard;
+    private TextView creatorEyebrow, creatorTitle, creatorDescription;
+    private LinearLayout recentVersionsContainer, abCompareContainer;
+    private TextView recentVersionsEmpty;
+    private Button singingTagButton;
+    private Spinner formatSpinner;
+    private RadioGroup modeGroup;
+    private View presetControls;
+    private View designControls;
+    private View cloneControls;
+    private View directionLabel;
+    private CheckBox consentCheck;
+    private TextView sampleName;
+    private TextView statusText;
+    private TextView resultTitle;
+    private TextView resultMeta;
+    private TextView healthStatus;
+    private ProgressBar progressBar;
+    private Button generateButton;
+    private Button playButton;
+    private Button shareButton;
+    private Button stopPreviewButton;
+    private Button saveTestButton;
+    private Button clearKeyButton;
+    private View setupScreen;
+    private View studioScreen;
+    private View setupBackButton;
+    private TextView setupStatusText;
+    private ProgressBar setupProgressBar;
+    private ScrollView studioScroll;
+    private Uri cloneSampleUri;
+    private Uri currentAudioUri;
+    private Uri pendingDownloadUri;
+    private String pendingDownloadFormat="wav";
+    private MediaPlayer player;
+    private volatile HttpURLConnection activeStreamConnection;
+    private AudioTrack streamTrack;
+    private volatile boolean streamingActive;
+    private WavRecorder wavRecorder;
+    private List<VoiceCatalog.VoiceOption> allVoiceOptions = new ArrayList<>();
+    private List<VoiceCatalog.VoiceOption> filteredVoiceOptions = new ArrayList<>();
+    private VoiceCatalog.VoiceOption selectedVoiceOption;
+    private MobileStore.Project currentProject;
+    private final Set<String> comparisonIds = new LinkedHashSet<>();
+    private final Handler handler = new Handler(Looper.getMainLooper());
+    private Runnable pendingProjectSave;
+    private String pendingFontSize="standard",pendingTheme="iris";
+    private boolean updatingSettingsControls;
+
+    // 新增页面视图
+    private ScrollView libraryScroll;
+    private LinearLayout presetVoicesContainer;
+    private EditText librarySearch;
+    private Spinner libraryFilter;
+    private ScrollView historyScroll;
+    private LinearLayout historyContainer;
+    private TextView historyEmptyText;
+    private TextView historyPageTitle,historyPageDescription;
+    private EditText historySearch;
+    private RadioGroup historyViewGroup;
+    private Spinner historyModeFilter,historySourceFilter,historyStatusFilter;
+    private Button historyDateButton,historyClearDateButton,historyBulkTrash,historyBulkRestore,historyBulkPurge;
+    private CheckBox historySelectAll;
+    private TextView historySelectedCount;
+    private long historyDateFrom,historyDateTo;
+    private final Set<String> selectedHistoryIds=new LinkedHashSet<>();
+    private boolean updatingHistorySelection;
+    private ScrollView workspaceScroll;
+    private TextView workspaceStatsText;
+    private TextView workspaceLastBackup;
+    private Button openWorkspaceButton;
+    private ScrollView settingsScroll;
+    private RadioGroup fontSizeGroup;
+    private RadioGroup themeGroup;
+    private TextView settingsApiStatus;
+    private EditText settingsApiBase;
+    private EditText settingsApiKeyInput;
+    private CheckBox settingsClearApi;
+    private TextView textCounter;
+    private LinearLayout tagsContainer;
+    private Button settingsResetButton;
+    private Button settingsSaveButton;
+
+    // 页面切换
+    private View currentPage;
+    private Button currentNavButton;
+    private final Map<TextView, Float> baseTextSizes = new IdentityHashMap<>();
+    private final Map<TextView,Integer> baseTextColors=new IdentityHashMap<>();
+    private final Map<View,Integer> baseBackgroundTints=new IdentityHashMap<>();
+
+    // 页面状态保存
+    private int studioScrollY = 0;
+    private int libraryScrollY = 0;
+    private int historyScrollY = 0;
+    private int workspaceScrollY = 0;
+    private int settingsScrollY = 0;
+    private String librarySearchText = "";
+    private int libraryFilterPosition = 0;
+    private String historySearchText = "";
+    private int historyViewGroupId = -1;
+    private int historyModeFilterPosition = 0;
+    private int historySourceFilterPosition = 0;
+    private int historyStatusFilterPosition = 0;
+
+    @Override
+    protected void onCreate(Bundle savedInstanceState) {
+        super.onCreate(savedInstanceState);
+        setContentView(R.layout.activity_main);
+        applySystemBarInsets();
+        securePreferences = new SecurePreferences(getSharedPreferences("shengyu_secure", MODE_PRIVATE));
+        mobileStore = new MobileStore(this);
+        pendingFontSize=getPreferencesStore().getString("font_size","standard");pendingTheme=getPreferencesStore().getString("theme","iris");
+        bindViews();
+        configureControls();
+        loadSettings();
+    }
+
+    private void applySystemBarInsets() {
+        getWindow().setStatusBarColor(android.graphics.Color.TRANSPARENT);
+        getWindow().setNavigationBarColor(getColor(R.color.surface));
+        View root=findViewById(R.id.app_root);
+        if(android.os.Build.VERSION.SDK_INT>=30){
+            getWindow().setDecorFitsSystemWindows(false);
+            root.setOnApplyWindowInsetsListener((view,insets)->{android.graphics.Insets bars=insets.getInsets(android.view.WindowInsets.Type.systemBars());android.graphics.Insets ime=insets.getInsets(android.view.WindowInsets.Type.ime());view.setPadding(bars.left,bars.top,bars.right,Math.max(bars.bottom,ime.bottom));return insets;});
+        }else{
+            getWindow().getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_LAYOUT_STABLE|View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN|View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION|View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR);
+            root.setOnApplyWindowInsetsListener((view,insets)->{view.setPadding(insets.getSystemWindowInsetLeft(),insets.getSystemWindowInsetTop(),insets.getSystemWindowInsetRight(),insets.getSystemWindowInsetBottom());return insets;});
+        }
+        root.requestApplyInsets();
+    }
+
+    private void bindViews() {
+        apiKeyInput = findViewById(R.id.api_key_input);
+        baseUrlInput = findViewById(R.id.base_url_input);
+        textInput = findViewById(R.id.text_input);
+        projectTitleInput = findViewById(R.id.project_title_input);
+        directionInput = findViewById(R.id.direction_input);
+        descriptionInput = findViewById(R.id.description_input);
+        voiceSpinner = findViewById(R.id.voice_spinner);
+        studioVoiceSearch = findViewById(R.id.studio_voice_search);
+        studioOriginFilter = findViewById(R.id.studio_origin_filter);
+        studioLanguageFilter = findViewById(R.id.studio_language_filter);
+        studioGenderFilter = findViewById(R.id.studio_gender_filter);
+        selectedVoiceMeta = findViewById(R.id.selected_voice_meta);
+        previewVoiceButton = findViewById(R.id.preview_voice_button);
+        designAgeInput=findViewById(R.id.design_age_input); designGenderInput=findViewById(R.id.design_gender_input);
+        designTextureInput=findViewById(R.id.design_texture_input); designEmotionInput=findViewById(R.id.design_emotion_input);
+        designPaceInput=findViewById(R.id.design_pace_input); designRoleInput=findViewById(R.id.design_role_input);
+        designWarning=findViewById(R.id.design_warning); previewDesignButton=findViewById(R.id.preview_design_button); saveDesignButton=findViewById(R.id.save_design_button);
+        cloneNameInput=findViewById(R.id.clone_name_input); cloneNoteInput=findViewById(R.id.clone_note_input); clonePreviewTextInput=findViewById(R.id.clone_preview_text_input);
+        recordSampleButton=findViewById(R.id.record_sample_button); previewCloneButton=findViewById(R.id.preview_clone_button); saveCloneButton=findViewById(R.id.save_clone_button);
+        instantPreviewButton=findViewById(R.id.instant_preview_button);
+        speechLabel=findViewById(R.id.speech_label); tagsCard=findViewById(R.id.tags_card); outputResultPanel=findViewById(R.id.output_result_panel);
+        currentResultCard=findViewById(R.id.current_result_card); recentVersionsCard=findViewById(R.id.recent_versions_card);
+        creatorEyebrow=findViewById(R.id.creator_eyebrow); creatorTitle=findViewById(R.id.creator_title);creatorDescription=findViewById(R.id.creator_description);
+        recentVersionsContainer=findViewById(R.id.recent_versions_container); recentVersionsEmpty=findViewById(R.id.recent_versions_empty); abCompareContainer=findViewById(R.id.ab_compare_container);
+        formatSpinner = findViewById(R.id.format_spinner);
+        modeGroup = findViewById(R.id.mode_group);
+        presetControls = findViewById(R.id.preset_controls);
+        designControls = findViewById(R.id.design_controls);
+        cloneControls = findViewById(R.id.clone_controls);
+        directionLabel = findViewById(R.id.direction_label);
+        consentCheck = findViewById(R.id.consent_check);
+        sampleName = findViewById(R.id.sample_name);
+        statusText = findViewById(R.id.status_text);
+        resultTitle = findViewById(R.id.result_title);
+        resultMeta = findViewById(R.id.result_meta);
+        healthStatus=findViewById(R.id.health_status);
+        progressBar = findViewById(R.id.progress_bar);
+        generateButton = findViewById(R.id.generate_button);
+        playButton = findViewById(R.id.play_button);
+        shareButton = findViewById(R.id.share_button);
+        stopPreviewButton = findViewById(R.id.stop_preview_button);
+        saveTestButton = findViewById(R.id.save_test_button);
+        clearKeyButton=findViewById(R.id.clear_key_button);
+        setupScreen = findViewById(R.id.setup_screen);
+        studioScreen = findViewById(R.id.studio_screen);
+        setupBackButton = findViewById(R.id.setup_back_button);
+        setupStatusText = findViewById(R.id.setup_status_text);
+        setupProgressBar = findViewById(R.id.setup_progress_bar);
+        studioScroll = findViewById(R.id.studio_scroll);
+
+        // 绑定新页面视图
+        libraryScroll = findViewById(R.id.library_scroll);
+        presetVoicesContainer = findViewById(R.id.preset_voices_container);
+        librarySearch = findViewById(R.id.library_search);
+        libraryFilter = findViewById(R.id.library_filter);
+        historyScroll = findViewById(R.id.history_scroll);
+        historyContainer = findViewById(R.id.history_container);
+        historyEmptyText = findViewById(R.id.history_empty);
+        historyPageTitle=findViewById(R.id.history_page_title);historyPageDescription=findViewById(R.id.history_page_description);
+        historySearch = findViewById(R.id.history_search);
+        historyViewGroup = findViewById(R.id.history_view_group);
+        historyModeFilter=findViewById(R.id.history_mode_filter);historySourceFilter=findViewById(R.id.history_source_filter);historyStatusFilter=findViewById(R.id.history_status_filter);
+        historyDateButton=findViewById(R.id.history_date_button);historyClearDateButton=findViewById(R.id.history_clear_date_button);historyBulkTrash=findViewById(R.id.history_bulk_trash);historyBulkRestore=findViewById(R.id.history_bulk_restore);historyBulkPurge=findViewById(R.id.history_bulk_purge);
+        historySelectAll=findViewById(R.id.history_select_all);historySelectedCount=findViewById(R.id.history_selected_count);
+        workspaceScroll = findViewById(R.id.workspace_scroll);
+        workspaceStatsText = findViewById(R.id.workspace_stats);
+        workspaceLastBackup=findViewById(R.id.workspace_last_backup);
+        openWorkspaceButton = findViewById(R.id.open_workspace_button);
+        settingsScroll = findViewById(R.id.settings_scroll);
+        fontSizeGroup = findViewById(R.id.font_size_group);
+        themeGroup = findViewById(R.id.theme_group);
+        settingsApiStatus = findViewById(R.id.settings_api_status);
+        settingsApiBase = findViewById(R.id.settings_api_base);
+        settingsApiKeyInput = findViewById(R.id.settings_api_key_input);
+        settingsClearApi=findViewById(R.id.settings_clear_api);
+        textCounter = findViewById(R.id.text_counter);
+        tagsContainer = findViewById(R.id.tags_container);
+        settingsResetButton = findViewById(R.id.settings_reset_button);
+        settingsSaveButton = findViewById(R.id.settings_save_button);
+    }
+
+    private void configureControls() {
+        formatSpinner.setAdapter(new ArrayAdapter<>(this, android.R.layout.simple_spinner_dropdown_item, new String[]{"WAV · 无损", "MP3 · 轻量"}));
+        libraryFilter.setAdapter(new ArrayAdapter<>(this, android.R.layout.simple_spinner_dropdown_item,
+            new String[]{"全部", "官方精选", "内置设计", "我的设计", "克隆音色", "收藏"}));
+        studioOriginFilter.setAdapter(new ArrayAdapter<>(this,android.R.layout.simple_spinner_dropdown_item,new String[]{"全部来源","官方预置","内置设计","我的音色","最近使用"}));
+        studioLanguageFilter.setAdapter(new ArrayAdapter<>(this,android.R.layout.simple_spinner_dropdown_item,new String[]{"全部语言","中文","English"}));
+        studioGenderFilter.setAdapter(new ArrayAdapter<>(this,android.R.layout.simple_spinner_dropdown_item,new String[]{"全部声线","女声","男声","中性"}));
+        modeGroup.setOnCheckedChangeListener((group, checkedId) -> {updateMode(checkedId);int primary=themePrimaryColor();styleModeTabs(primary,themeSoftColor(primary));});
+        saveTestButton.setOnClickListener(view -> saveAndEnterStudio());
+        clearKeyButton.setOnClickListener(view -> clearApiKey());
+        
+        // 导航按钮点击事件
+        Button navCreate = findViewById(R.id.nav_create);
+        Button navLibrary = findViewById(R.id.nav_library);
+        Button navHistory = findViewById(R.id.nav_history);
+        Button navWorkspace = findViewById(R.id.nav_workspace);
+        Button navSettings = findViewById(R.id.open_settings_button);
+        
+        navCreate.setOnClickListener(view -> switchPage(studioScroll, navCreate));
+        navLibrary.setOnClickListener(view -> {
+            switchPage(libraryScroll, navLibrary);
+            loadLibraryPage();
+        });
+        navHistory.setOnClickListener(view -> {
+            switchPage(historyScroll, navHistory);
+            loadHistoryPage();
+        });
+        navWorkspace.setOnClickListener(view -> {
+            switchPage(workspaceScroll, navWorkspace);
+            loadWorkspacePage();
+        });
+        navSettings.setOnClickListener(view -> {
+            switchPage(settingsScroll, navSettings);
+            loadSettingsPage();
+        });
+        
+        // 初始化当前页面
+        currentPage = studioScroll;
+        currentNavButton = navCreate;
+        
+        setupBackButton.setOnClickListener(view -> showStudio(true));
+        findViewById(R.id.choose_sample_button).setOnClickListener(view -> chooseCloneSample());
+        recordSampleButton.setOnClickListener(view -> toggleRecording());
+        generateButton.setOnClickListener(view -> generateSelected(false));
+        instantPreviewButton.setOnClickListener(view -> {if(streamingActive)stopInstantPreview();else generateSelected(true);});
+        previewVoiceButton.setOnClickListener(view -> previewSelectedVoice());
+        stopPreviewButton.setOnClickListener(view -> releasePlayer());
+        previewDesignButton.setOnClickListener(view -> previewDesign());
+        saveDesignButton.setOnClickListener(view -> saveDesignVoice());
+        previewCloneButton.setOnClickListener(view -> previewClone());
+        saveCloneButton.setOnClickListener(view -> saveCloneVoice());
+        playButton.setOnClickListener(view -> togglePlayback());
+        shareButton.setOnClickListener(view -> {if(currentAudioUri!=null)requestDownload(currentAudioUri,formatSpinner.getSelectedItemPosition()==1?"mp3":"wav",null);});
+        
+        // 设置页面按钮
+        openWorkspaceButton.setOnClickListener(view -> openWorkspaceFolder());
+        findViewById(R.id.workspace_export_button).setOnClickListener(view -> exportWorkspace());
+        findViewById(R.id.workspace_import_button).setOnClickListener(view -> importWorkspace());
+        findViewById(R.id.workspace_cleanup_expired).setOnClickListener(view -> cleanupWorkspace("expired"));
+        findViewById(R.id.workspace_cleanup_failed).setOnClickListener(view -> cleanupWorkspace("failed"));
+        findViewById(R.id.workspace_cleanup_previews).setOnClickListener(view -> cleanupWorkspace("previews"));
+        findViewById(R.id.workspace_cleanup_trash).setOnClickListener(view -> cleanupWorkspace("trash"));
+
+        libraryFilter.setOnItemSelectedListener(new android.widget.AdapterView.OnItemSelectedListener() {
+            @Override public void onItemSelected(android.widget.AdapterView<?> parent, View view, int position, long id) { loadLibraryPage(); }
+            @Override public void onNothingSelected(android.widget.AdapterView<?> parent) { }
+        });
+        librarySearch.addTextChangedListener(simpleWatcher(this::loadLibraryPage));
+        historySearch.addTextChangedListener(simpleWatcher(this::loadHistoryPage));
+        historyViewGroup.setOnCheckedChangeListener((group, checkedId) -> {selectedHistoryIds.clear();loadHistoryPage();});
+        historyModeFilter.setAdapter(new ArrayAdapter<>(this,android.R.layout.simple_spinner_dropdown_item,new String[]{"全部模式","官方预置","设计音色","克隆音色"}));
+        historySourceFilter.setAdapter(new ArrayAdapter<>(this,android.R.layout.simple_spinner_dropdown_item,new String[]{"全部来源","官方","内置","我的音色"}));
+        historyStatusFilter.setAdapter(new ArrayAdapter<>(this,android.R.layout.simple_spinner_dropdown_item,new String[]{"全部状态","已完成","失败","生成中"}));
+        android.widget.AdapterView.OnItemSelectedListener historyFilterListener=new android.widget.AdapterView.OnItemSelectedListener(){@Override public void onItemSelected(android.widget.AdapterView<?> parent,View view,int position,long id){selectedHistoryIds.clear();loadHistoryPage();}@Override public void onNothingSelected(android.widget.AdapterView<?> parent){}};
+        historyModeFilter.setOnItemSelectedListener(historyFilterListener);historySourceFilter.setOnItemSelectedListener(historyFilterListener);historyStatusFilter.setOnItemSelectedListener(historyFilterListener);
+        historyDateButton.setOnClickListener(view->chooseHistoryDate());
+        historyClearDateButton.setOnClickListener(view->{historyDateFrom=0;historyDateTo=0;historyDateButton.setText(R.string.history_all_dates);historyClearDateButton.setVisibility(View.GONE);selectedHistoryIds.clear();loadHistoryPage();});
+        historySelectAll.setOnCheckedChangeListener((button,checked)->{if(updatingHistorySelection)return;selectedHistoryIds.clear();if(checked)for(MobileStore.Generation item:filteredHistory())selectedHistoryIds.add(item.id);loadHistoryPage();});
+        historyBulkTrash.setOnClickListener(view->bulkHistoryAction("trash"));historyBulkRestore.setOnClickListener(view->bulkHistoryAction("restore"));historyBulkPurge.setOnClickListener(view->bulkHistoryAction("purge"));
+
+        android.widget.AdapterView.OnItemSelectedListener voiceFilterListener=new android.widget.AdapterView.OnItemSelectedListener(){
+            @Override public void onItemSelected(android.widget.AdapterView<?> parent,View view,int position,long id){refreshStudioVoices(null);}
+            @Override public void onNothingSelected(android.widget.AdapterView<?> parent){}
+        };
+        studioOriginFilter.setOnItemSelectedListener(voiceFilterListener); studioLanguageFilter.setOnItemSelectedListener(voiceFilterListener); studioGenderFilter.setOnItemSelectedListener(voiceFilterListener);
+        studioVoiceSearch.addTextChangedListener(simpleWatcher(()->refreshStudioVoices(null)));
+        voiceSpinner.setOnItemSelectedListener(new android.widget.AdapterView.OnItemSelectedListener(){
+            @Override public void onItemSelected(android.widget.AdapterView<?> parent,View view,int position,long id){if(position>=0&&position<filteredVoiceOptions.size()){selectedVoiceOption=filteredVoiceOptions.get(position);showSelectedVoice();}}
+            @Override public void onNothingSelected(android.widget.AdapterView<?> parent){selectedVoiceOption=null;showSelectedVoice();}
+        });
+        
+        // 字数统计
+        textInput.addTextChangedListener(new TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
+            @Override public void onTextChanged(CharSequence s, int start, int before, int count) {}
+            @Override public void afterTextChanged(android.text.Editable s) {
+                textCounter.setText(String.format(Locale.getDefault(), "%d 字", s.length()));
+                scheduleProjectSave();
+            }
+        });
+        projectTitleInput.addTextChangedListener(simpleWatcher(this::scheduleProjectSave));
+
+        TextWatcher designWatcher=simpleWatcher(this::composeDesignPrompt);
+        designAgeInput.addTextChangedListener(designWatcher); designGenderInput.addTextChangedListener(designWatcher); designTextureInput.addTextChangedListener(designWatcher);
+        designEmotionInput.addTextChangedListener(designWatcher); designPaceInput.addTextChangedListener(designWatcher); designRoleInput.addTextChangedListener(designWatcher);
+        descriptionInput.addTextChangedListener(simpleWatcher(this::validateDesignPrompt));
+
+        // 细粒度标签
+        String[] audioTags = {"开心", "悲伤", "愤怒", "温柔", "紧张", "轻笑", "大笑", "抽泣", "深呼吸", "叹气", "小声", "提高音量", "语速加快", "停顿片刻", "气声", "沙哑"};
+        LinearLayout tagRow=null;
+        for (int tagIndex=0;tagIndex<audioTags.length;tagIndex++) {
+            String tag=audioTags[tagIndex];
+            if(tagIndex%4==0){tagRow=new LinearLayout(this);tagRow.setOrientation(LinearLayout.HORIZONTAL);tagsContainer.addView(tagRow,new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT,LinearLayout.LayoutParams.WRAP_CONTENT));}
+            Button tagButton = new Button(this);
+            tagButton.setText("["+tag+"]");
+            tagButton.setTextSize(12);
+            tagButton.setAllCaps(false);
+            tagButton.setPadding(24, 8, 24, 8);
+            tagButton.setMinHeight(36);
+            tagButton.setBackgroundResource(R.drawable.button_secondary_background);
+            tagButton.setBackgroundTintList(null);
+            tagButton.setStateListAnimator(null);
+            tagButton.setTextColor(getColor(R.color.iris));
+            LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT,1f);
+            params.setMargins(0, 0, 8, 8);
+            tagButton.setLayoutParams(params);
+            tagButton.setOnClickListener(view -> insertTag(tag));
+            if(tagRow!=null)tagRow.addView(tagButton);
+        }
+        singingTagButton=new Button(this);singingTagButton.setText("♫  唱歌");singingTagButton.setTextSize(12);singingTagButton.setAllCaps(false);singingTagButton.setBackgroundResource(R.drawable.button_secondary_background);singingTagButton.setBackgroundTintList(null);singingTagButton.setStateListAnimator(null);singingTagButton.setTextColor(getColor(R.color.iris));singingTagButton.setOnClickListener(view->{String value=textInput.getText().toString();if(!value.startsWith("(唱歌)"))textInput.setText("(唱歌)"+value);});LinearLayout singingRow=new LinearLayout(this);singingRow.addView(singingTagButton,new LinearLayout.LayoutParams(0,LinearLayout.LayoutParams.WRAP_CONTENT,1f));tagsContainer.addView(singingRow);
+
+        // 字号和主题切换
+        fontSizeGroup.setOnCheckedChangeListener((group, checkedId) -> {
+            if(updatingSettingsControls)return;
+            String fontSize = "standard";
+            if (checkedId == R.id.font_small) fontSize = "small";
+            else if (checkedId == R.id.font_large) fontSize = "large";
+            else if (checkedId == R.id.font_extra_large) fontSize = "extra-large";
+            pendingFontSize=fontSize;
+            applyAppearance();
+        });
+
+        themeGroup.setOnCheckedChangeListener((group, checkedId) -> {
+            if(updatingSettingsControls)return;
+            String theme = "iris";
+            if (checkedId == R.id.theme_ocean) theme = "ocean";
+            else if (checkedId == R.id.theme_forest) theme = "forest";
+            else if (checkedId == R.id.theme_amber) theme = "amber";
+            pendingTheme=theme;
+            applyAppearance();
+        });
+
+        // 恢复默认和保存设置
+        settingsResetButton.setOnClickListener(view -> {
+            fontSizeGroup.check(R.id.font_standard);
+            themeGroup.check(R.id.theme_iris);
+            pendingFontSize="standard";pendingTheme="iris";applyAppearance();
+            Toast.makeText(this, "已恢复默认外观", Toast.LENGTH_SHORT).show();
+        });
+        settingsSaveButton.setOnClickListener(view -> {
+            String font=pendingFontSize,theme=pendingTheme;if(saveApiFromSettings(false)){getPreferencesStore().edit().putString("font_size",font).putString("theme",theme).apply();pendingFontSize=font;pendingTheme=theme;loadSettingsPage();Toast.makeText(this,"设置已保存并立即生效",Toast.LENGTH_SHORT).show();}
+        });
+        settingsClearApi.setOnCheckedChangeListener((button,checked)->button.setText(checked?"保存后清除当前 Key":"清除当前 Key"));
+        settingsApiKeyInput.addTextChangedListener(simpleWatcher(()->{if(!settingsApiKeyInput.getText().toString().isEmpty()&&settingsClearApi.isChecked())settingsClearApi.setChecked(false);}));
+        consentCheck.setOnCheckedChangeListener((button,checked)->updateCloneActions());
+        clonePreviewTextInput.addTextChangedListener(simpleWatcher(this::updateCloneActions));
+
+        updateMode(R.id.mode_preset);
+        loadProject();
+        seedDesignForm();
+        clonePreviewTextInput.setText(VoiceCatalog.CN_PREVIEW);
+        refreshStudioVoices("system-preset-冰糖");
+        loadRecentVersions();
+        applyAppearance();
+    }
+
+    private TextWatcher simpleWatcher(Runnable action) {
+        return new TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) { }
+            @Override public void onTextChanged(CharSequence s, int start, int before, int count) { }
+            @Override public void afterTextChanged(android.text.Editable s) { action.run(); }
+        };
+    }
+
+    private void loadProject(){
+        currentProject=mobileStore.getOrCreateProject();
+        projectTitleInput.setText(currentProject.title); textInput.setText(currentProject.script);
+        if("design".equals(currentProject.defaultMode))modeGroup.check(R.id.mode_design);else if("clone".equals(currentProject.defaultMode))modeGroup.check(R.id.mode_clone);else modeGroup.check(R.id.mode_preset);
+    }
+
+    private void scheduleProjectSave(){
+        if(currentProject==null)return;
+        if(pendingProjectSave!=null)handler.removeCallbacks(pendingProjectSave);
+        pendingProjectSave=()->{currentProject.title=projectTitleInput.getText().toString().trim();if(currentProject.title.isEmpty())currentProject.title="第一段声音";currentProject.script=textInput.getText().toString();currentProject.defaultMode="preset";currentProject.updatedAt=System.currentTimeMillis();mobileStore.saveProject(currentProject);};
+        handler.postDelayed(pendingProjectSave,700);
+    }
+
+    private void seedDesignForm(){
+        designAgeInput.setText("二十多岁");designGenderInput.setText("女性");designTextureInput.setText("清澈、带一点空气感");designEmotionInput.setText("亲切而笃定");designPaceInput.setText("舒缓自然");designRoleInput.setText("深夜电台主播");composeDesignPrompt();
+    }
+
+    private void composeDesignPrompt(){
+        if(designAgeInput==null)return;
+        String prompt=designAgeInput.getText()+"的"+designGenderInput.getText()+"声音，"+designTextureInput.getText()+"；说话"+designEmotionInput.getText()+"，节奏"+designPaceInput.getText()+"，像一位"+designRoleInput.getText()+"。";
+        descriptionInput.setText(prompt);validateDesignPrompt();
+    }
+
+    private void validateDesignPrompt(){
+        if(descriptionInput==null)return;boolean invalid=descriptionInput.getText().toString().matches("(?s).*(混响|回声|EQ|压缩).*?");designWarning.setVisibility(invalid?View.VISIBLE:View.GONE);previewDesignButton.setEnabled(!invalid&&!descriptionInput.getText().toString().trim().isEmpty());saveDesignButton.setEnabled(!invalid&&!descriptionInput.getText().toString().trim().isEmpty());
+    }
+
+    private String modeName(int id){return id==R.id.mode_design?"design":id==R.id.mode_clone?"clone":"preset";}
+
+    private void refreshStudioVoices(String preferId){
+        String previous=preferId!=null?preferId:selectedVoiceOption==null?"":selectedVoiceOption.id;
+        allVoiceOptions=VoiceCatalog.all(mobileStore,getPreferencesStore());filteredVoiceOptions=new ArrayList<>();
+        String query=studioVoiceSearch.getText().toString().trim().toLowerCase(Locale.ROOT);int origin=studioOriginFilter.getSelectedItemPosition();int language=studioLanguageFilter.getSelectedItemPosition();int gender=studioGenderFilter.getSelectedItemPosition();
+        Set<String> recent=getPreferencesStore().getStringSet("recent_voice_ids",new LinkedHashSet<>());
+        for(VoiceCatalog.VoiceOption voice:allVoiceOptions){
+            boolean originMatch=origin==0||(origin==1&&"official".equals(voice.origin))||(origin==2&&"builtin".equals(voice.origin))||(origin==3&&"user".equals(voice.origin))||(origin==4&&recent.contains(voice.id));
+            boolean languageMatch=language==0||(language==1&&"zh".equals(voice.language))||(language==2&&"en".equals(voice.language));
+            boolean genderMatch=gender==0||(gender==1&&"female".equals(voice.gender))||(gender==2&&"male".equals(voice.gender))||(gender==3&&"neutral".equals(voice.gender));
+            boolean queryMatch=query.isEmpty()||(voice.name+voice.description+voice.tags).toLowerCase(Locale.ROOT).contains(query);
+            if(originMatch&&languageMatch&&genderMatch&&queryMatch)filteredVoiceOptions.add(voice);
+        }
+        voiceSpinner.setAdapter(new ArrayAdapter<>(this,android.R.layout.simple_spinner_dropdown_item,VoiceCatalog.labels(filteredVoiceOptions)));
+        int selected=0;for(int i=0;i<filteredVoiceOptions.size();i++)if(filteredVoiceOptions.get(i).id.equals(previous)){selected=i;break;}
+        if(!filteredVoiceOptions.isEmpty()){voiceSpinner.setSelection(selected);selectedVoiceOption=filteredVoiceOptions.get(selected);}else selectedVoiceOption=null;showSelectedVoice();
+    }
+
+    private void showSelectedVoice(){
+        if(selectedVoiceOption==null){selectedVoiceMeta.setText("没有找到匹配的音色");previewVoiceButton.setEnabled(false);if(singingTagButton!=null)singingTagButton.setVisibility(View.GONE);return;}
+        List<String> tags=VoiceCatalog.tags(selectedVoiceOption);String capabilities=(selectedVoiceOption.streaming?"低延迟试听":"完整生成试听")+" · 导演指令 · 细粒度标签"+(selectedVoiceOption.singing?" · 唱歌":"");
+        selectedVoiceMeta.setText(selectedVoiceOption.typeLabel()+" · "+("en".equals(selectedVoiceOption.language)?"English":"中文")+"\n"+selectedVoiceOption.description+"\n"+String.join(" / ",tags)+"\n"+capabilities);previewVoiceButton.setText(selectedVoiceOption.previewUri.isEmpty()&&!("clone".equals(selectedVoiceOption.kind)&&!selectedVoiceOption.sampleUri.isEmpty())?R.string.generate_and_play_preview:R.string.play_preview);previewVoiceButton.setEnabled(true);if(singingTagButton!=null)singingTagButton.setVisibility(selectedVoiceOption.singing?View.VISIBLE:View.GONE);
+    }
+
+    private void rememberVoice(String id){LinkedHashSet<String> next=new LinkedHashSet<>();next.add(id);next.addAll(getPreferencesStore().getStringSet("recent_voice_ids",new LinkedHashSet<>()));while(next.size()>8){String last="";for(String value:next)last=value;next.remove(last);}getPreferencesStore().edit().putStringSet("recent_voice_ids",next).apply();}
+
+    private void chooseVoice(String id){
+        modeGroup.check(R.id.mode_preset);studioOriginFilter.setSelection(0);studioLanguageFilter.setSelection(0);studioGenderFilter.setSelection(0);studioVoiceSearch.setText("");refreshStudioVoices(id);rememberVoice(id);switchPage(studioScroll,(Button)findViewById(R.id.nav_create));studioScroll.smoothScrollTo(0,0);setStatus("音色已就位，现在可以开始合成。",false);
+    }
+
+    private void saveDesignVoice(){
+        String description=descriptionInput.getText().toString().trim();if(description.isEmpty()||designWarning.getVisibility()==View.VISIBLE){Toast.makeText(this,"请先填写有效的音色描述",Toast.LENGTH_SHORT).show();return;}
+        for(MobileStore.Voice existing:mobileStore.listVoices())if("design".equals(existing.kind)&&description.equals(existing.value)){Toast.makeText(this,"相同的音色内容和提示词已经保存，无需重复创建。",Toast.LENGTH_LONG).show();return;}
+        MobileStore.Voice voice=new MobileStore.Voice();voice.id="design:"+java.util.UUID.randomUUID();voice.kind="design";voice.origin="user";voice.name=designRoleInput.getText().toString().trim().isEmpty()?"未命名音色":designRoleInput.getText().toString().trim();voice.description=description;voice.value=description;voice.language="zh";voice.gender=genderValue(designGenderInput.getText().toString());voice.tags=designTextureInput.getText()+","+designEmotionInput.getText()+","+designPaceInput.getText();voice.previewText=VoiceCatalog.CN_PREVIEW;voice.createdAt=System.currentTimeMillis();mobileStore.saveVoice(voice);refreshStudioVoices(voice.id);Toast.makeText(this,"设计音色已成功保存到音色库。",Toast.LENGTH_SHORT).show();
+    }
+
+    private String genderValue(String value){String v=value.toLowerCase(Locale.ROOT);return v.contains("女")||v.contains("female")?"female":v.contains("男")||v.contains("male")?"male":"neutral";}
+
+    private void saveCloneVoice(){
+        String name=cloneNameInput.getText().toString().trim();if(cloneSampleUri==null||name.isEmpty()||!consentCheck.isChecked()){Toast.makeText(this,"请准备样本、填写名称并确认授权",Toast.LENGTH_SHORT).show();return;}
+        try{
+            String fingerprint=sampleFingerprint(cloneSampleUri,name,cloneNoteInput.getText().toString().trim(),clonePreviewTextInput.getText().toString().trim());for(MobileStore.Voice existing:mobileStore.listVoices())if("clone".equals(existing.kind)&&fingerprint.equals(existing.value)){Toast.makeText(this,"相同的声音样本、内容和提示词已经保存，无需重复创建。",Toast.LENGTH_LONG).show();return;}Uri privateUri=copyUriToPrivate(cloneSampleUri,"voices",name);
+            MobileStore.Voice voice=new MobileStore.Voice();voice.id="clone:"+java.util.UUID.randomUUID();voice.kind="clone";voice.origin="user";voice.name=name;voice.description=cloneNoteInput.getText().toString().trim();voice.value=fingerprint;voice.sampleUri=privateUri.toString();voice.language="zh";voice.gender="neutral";voice.tags="";voice.previewText=clonePreviewTextInput.getText().toString().trim();voice.authorized=true;voice.createdAt=System.currentTimeMillis();mobileStore.saveVoice(voice);refreshStudioVoices(voice.id);cloneSampleUri=null;cloneNameInput.setText("");cloneNoteInput.setText("");clonePreviewTextInput.setText(VoiceCatalog.CN_PREVIEW);consentCheck.setChecked(false);sampleName.setText(R.string.no_sample);updateCloneActions();Toast.makeText(this,"克隆音色已成功保存到音色库。",Toast.LENGTH_SHORT).show();
+        }catch(Exception error){Toast.makeText(this,errorMessage(error),Toast.LENGTH_LONG).show();}
+    }
+
+    private Uri copyUriToPrivate(Uri source,String folder,String name)throws Exception{
+        File dir=new File(getFilesDir(),folder);if(!dir.exists()&&!dir.mkdirs())throw new IOException("无法创建本机音色目录。");byte[] bytes=readAllBytes(source);if(!isWav(bytes)&&!isMp3(bytes))throw new IllegalArgumentException("克隆样本仅支持真实的 MP3 或 WAV 文件。");String extension=isWav(bytes)?".wav":".mp3";File file=new File(dir,safeName(name)+"-"+System.currentTimeMillis()+extension);try(OutputStream output=new java.io.FileOutputStream(file)){output.write(bytes);}return Uri.fromFile(file);
+    }
+
+    private String safeName(String name){String value=name.replaceAll("[^\\p{L}\\p{N}._-]+","-");return value.isEmpty()?"voice":value;}
+    private String sampleFingerprint(Uri uri,String name,String note,String preview)throws Exception{MessageDigest digest=MessageDigest.getInstance("SHA-256");digest.update(readAllBytes(uri));digest.update(("\n"+name+"\n"+note+"\n"+preview).getBytes(StandardCharsets.UTF_8));StringBuilder out=new StringBuilder();for(byte value:digest.digest())out.append(String.format(Locale.ROOT,"%02x",value));return out.toString();}
+
+    private void previewSelectedVoice(){if(selectedVoiceOption!=null)previewVoice(selectedVoiceOption,selectedVoiceOption.previewText);}
+    private void previewDesign(){VoiceCatalog.VoiceOption voice=new VoiceCatalog.VoiceOption();voice.id="draft-design";voice.kind="design";voice.origin="user";voice.name=designRoleInput.getText().toString();voice.description=descriptionInput.getText().toString();voice.value=voice.description;voice.previewText=VoiceCatalog.CN_PREVIEW;previewVoice(voice,VoiceCatalog.CN_PREVIEW);}
+    private void previewClone(){String text=clonePreviewTextInput.getText().toString().trim();if(cloneSampleUri==null||!consentCheck.isChecked()||text.isEmpty()){Toast.makeText(this,"请准备样本、填写试听文案并确认授权",Toast.LENGTH_SHORT).show();return;}stopAllPlayback();setStatus("正在准备克隆音色试听…",false);VoiceCatalog.VoiceOption voice=new VoiceCatalog.VoiceOption();voice.id="draft-clone";voice.kind="clone";voice.origin="user";voice.name=cloneNameInput.getText().toString();voice.sampleUri=cloneSampleUri.toString();requestVoiceAudio(voice,text,"","wav",true,false);}
+
+    private void previewVoice(VoiceCatalog.VoiceOption voice,String text){
+        if(!voice.previewUri.isEmpty()){startPlayback(Uri.parse(voice.previewUri));return;}requestVoiceAudio(voice,text.isEmpty()?VoiceCatalog.CN_PREVIEW:text,"","wav",true,false);
+    }
+
+    private void toggleRecording(){
+        if(wavRecorder!=null&&wavRecorder.isRecording()){try{File file=wavRecorder.stop();recordSampleButton.setText(R.string.start_recording);prepareCloneSample(Uri.fromFile(file),file.getName());}catch(Exception error){Toast.makeText(this,errorMessage(error),Toast.LENGTH_LONG).show();}return;}
+        if(checkSelfPermission(Manifest.permission.RECORD_AUDIO)!=PackageManager.PERMISSION_GRANTED){requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO},RECORD_AUDIO_REQUEST);return;}
+        try{cloneSampleUri=null;updateCloneActions();wavRecorder=new WavRecorder(this);File target=new File(getCacheDir(),"我的录音-"+System.currentTimeMillis()+".wav");wavRecorder.start(target);recordSampleButton.setText(R.string.stop_recording);sampleName.setText("正在录音，请保持环境安静");}catch(Exception error){Toast.makeText(this,errorMessage(error),Toast.LENGTH_LONG).show();}
+    }
+
+    private void updateCloneActions(){if(previewCloneButton!=null)previewCloneButton.setEnabled(cloneSampleUri!=null&&consentCheck.isChecked()&&!clonePreviewTextInput.getText().toString().trim().isEmpty());}
+
+    private void prepareCloneSample(Uri source,String originalName){
+        cloneSampleUri=null;updateCloneActions();sampleName.setText("正在分析并裁剪首尾静音…");setStatus("正在分析并裁剪首尾静音…",false);executor.execute(()->{try{String base=(originalName==null?"音色样本":originalName).replaceFirst("\\.[^.]+$","");File target=new File(getCacheDir(),safeName(base)+"-normalized-"+System.currentTimeMillis()+".wav");AudioNormalizer.Result result=AudioNormalizer.normalize(this,source,target);if(((result.bytes+2L)/3L)*4L>MAX_CLONE_BASE64_BYTES)throw new IllegalArgumentException("处理后的 Base64 仍超过 10 MB，请缩短样本。");runOnUiThread(()->{cloneSampleUri=result.uri;sampleName.setText(base+".wav · "+String.format(Locale.getDefault(),"%.1f 秒 · ",result.durationMs/1000f)+formatFileSize(result.bytes)+" · 已裁剪静音");if(cloneNameInput.getText().toString().trim().isEmpty())cloneNameInput.setText(base);setStatus("样本已就绪。",false);updateCloneActions();});}catch(Exception error){runOnUiThread(()->{cloneSampleUri=null;sampleName.setText(R.string.no_sample);setStatus(errorMessage(error),true);updateCloneActions();});}});
+    }
+
+    @Override public void onRequestPermissionsResult(int requestCode,String[] permissions,int[] grantResults){super.onRequestPermissionsResult(requestCode,permissions,grantResults);if(requestCode==RECORD_AUDIO_REQUEST){if(grantResults.length>0&&grantResults[0]==PackageManager.PERMISSION_GRANTED)toggleRecording();else Toast.makeText(this,"需要麦克风权限才能直接录音",Toast.LENGTH_LONG).show();}}
+
+    private void insertTag(String tag) {
+        String token = "[" + tag + "]";
+        int start = textInput.getSelectionStart();
+        int end = textInput.getSelectionEnd();
+        String text = textInput.getText().toString();
+        textInput.setText(text.substring(0, start) + token + text.substring(end));
+        textInput.setSelection(start + token.length());
+    }
+    
+    private void saveCurrentPageState() {
+        if (currentPage == studioScroll) {
+            studioScrollY = studioScroll.getScrollY();
+        } else if (currentPage == libraryScroll) {
+            libraryScrollY = libraryScroll.getScrollY();
+            librarySearchText = librarySearch.getText().toString();
+            libraryFilterPosition = libraryFilter.getSelectedItemPosition();
+        } else if (currentPage == historyScroll) {
+            historyScrollY = historyScroll.getScrollY();
+            historySearchText = historySearch.getText().toString();
+            historyViewGroupId = historyViewGroup.getCheckedRadioButtonId();
+            historyModeFilterPosition = historyModeFilter.getSelectedItemPosition();
+            historySourceFilterPosition = historySourceFilter.getSelectedItemPosition();
+            historyStatusFilterPosition = historyStatusFilter.getSelectedItemPosition();
+        } else if (currentPage == workspaceScroll) {
+            workspaceScrollY = workspaceScroll.getScrollY();
+        } else if (currentPage == settingsScroll) {
+            settingsScrollY = settingsScroll.getScrollY();
+        }
+    }
+
+    private void restorePageState(View targetPage) {
+        if (targetPage == studioScroll) {
+            studioScroll.post(() -> studioScroll.scrollTo(0, studioScrollY));
+        } else if (targetPage == libraryScroll) {
+            if (!librarySearchText.equals(librarySearch.getText().toString())) {
+                librarySearch.setText(librarySearchText);
+            }
+            if (libraryFilterPosition != libraryFilter.getSelectedItemPosition()) {
+                libraryFilter.setSelection(libraryFilterPosition);
+            }
+            loadLibraryPage();
+            libraryScroll.post(() -> libraryScroll.scrollTo(0, libraryScrollY));
+        } else if (targetPage == historyScroll) {
+            if (!historySearchText.equals(historySearch.getText().toString())) {
+                historySearch.setText(historySearchText);
+            }
+            if (historyViewGroupId != -1 && historyViewGroupId != historyViewGroup.getCheckedRadioButtonId()) {
+                historyViewGroup.check(historyViewGroupId);
+            }
+            if (historyModeFilterPosition != historyModeFilter.getSelectedItemPosition()) {
+                historyModeFilter.setSelection(historyModeFilterPosition);
+            }
+            if (historySourceFilterPosition != historySourceFilter.getSelectedItemPosition()) {
+                historySourceFilter.setSelection(historySourceFilterPosition);
+            }
+            if (historyStatusFilterPosition != historyStatusFilter.getSelectedItemPosition()) {
+                historyStatusFilter.setSelection(historyStatusFilterPosition);
+            }
+            loadHistoryPage();
+            historyScroll.post(() -> historyScroll.scrollTo(0, historyScrollY));
+        } else if (targetPage == workspaceScroll) {
+            loadWorkspacePage();
+            workspaceScroll.post(() -> workspaceScroll.scrollTo(0, workspaceScrollY));
+        } else if (targetPage == settingsScroll) {
+            loadSettingsPage();
+            settingsScroll.post(() -> settingsScroll.scrollTo(0, settingsScrollY));
+        }
+    }
+
+    private void switchPage(View targetPage, Button targetNavButton) {
+        stopAllPlayback();
+        // 保存当前页面状态
+        saveCurrentPageState();
+
+        // 隐藏当前页面
+        if (currentPage != null) {
+            currentPage.setVisibility(View.GONE);
+        }
+
+        // 显示目标页面
+        targetPage.setVisibility(View.VISIBLE);
+        currentPage = targetPage;
+
+        // 恢复目标页面状态
+        restorePageState(targetPage);
+
+        // 更新导航按钮状态
+        int primary=themePrimaryColor();int soft=themeSoftColor(primary);
+        if (currentNavButton != null) styleNavButton(currentNavButton,false,primary,soft);
+        styleNavButton(targetNavButton,true,primary,soft);
+        currentNavButton = targetNavButton;
+    }
+    
+    private void loadLibraryPage() {
+        presetVoicesContainer.removeAllViews();
+        String query = librarySearch.getText().toString().trim().toLowerCase(Locale.ROOT);
+        int filter = libraryFilter.getSelectedItemPosition();
+        List<VoiceCatalog.VoiceOption> voices=VoiceCatalog.all(mobileStore,getPreferencesStore());int shown=0;
+        for(VoiceCatalog.VoiceOption voice:voices){if(matchesVoice(filter,query,voice)){addVoiceCard(voice);shown++;}}
+        if(shown==0){TextView empty=new TextView(this);empty.setText("没有找到匹配的音色\n调整分类或搜索词，也可以去创作台设计新声音。");empty.setGravity(android.view.Gravity.CENTER);empty.setTextColor(getColor(R.color.muted));empty.setPadding(12,48,12,48);presetVoicesContainer.addView(empty);}
+        applyAppearance();
+    }
+
+    private boolean matchesVoice(int filter,String query,VoiceCatalog.VoiceOption voice) {
+        boolean kind=filter==0||(filter==1&&"official".equals(voice.origin))||(filter==2&&"builtin".equals(voice.origin))||(filter==3&&"design".equals(voice.kind)&&"user".equals(voice.origin))||(filter==4&&"clone".equals(voice.kind))||(filter==5&&voice.favorite);
+        return kind&&(query.isEmpty()||(voice.name+voice.description+voice.tags).toLowerCase(Locale.ROOT).contains(query));
+    }
+
+    private boolean isVoiceFavorite(String id) {
+        if (getPreferencesStore().getBoolean("favorite_" + id, false)) return true;
+        for (MobileStore.Voice v : mobileStore.listVoices()) if (v.id.equals(id)) return v.favorite;
+        return false;
+    }
+
+    private void addVoiceCard(VoiceCatalog.VoiceOption voice) {
+        View card = getLayoutInflater().inflate(R.layout.voice_card, presetVoicesContainer, false);
+        String initial=voice.name.trim().isEmpty()?"声":voice.name.trim().substring(0,1);
+        ((TextView) card.findViewById(R.id.voice_initial)).setText(initial);
+        ((TextView) card.findViewById(R.id.voice_name)).setText(voice.name);
+        ((TextView) card.findViewById(R.id.voice_kind)).setText(voice.typeLabel());
+        ((TextView) card.findViewById(R.id.voice_desc)).setText(voice.description);
+        String meta=String.join(" · ",VoiceCatalog.tags(voice))+(voice.tags.isEmpty()?"":"\n")+("en".equals(voice.language)?"English":"中文")+(voice.authorized?" · 授权已确认":"");((TextView)card.findViewById(R.id.voice_meta)).setText(meta);
+        Button favorite = card.findViewById(R.id.favorite_voice_button);
+        favorite.setText(voice.favorite ? R.string.voice_favorited : R.string.voice_favorite);
+        favorite.setOnClickListener(view -> {
+            boolean next = !voice.favorite;
+            getPreferencesStore().edit().putBoolean("favorite_" + voice.id, next).apply();
+            if (!voice.protectedVoice) mobileStore.setFavorite(voice.id, next);
+            loadLibraryPage();
+        });
+        Button preview=card.findViewById(R.id.preview_voice_card_button);preview.setText(voice.previewUri.isEmpty()?R.string.generate_and_play_preview:R.string.play_preview);preview.setOnClickListener(view->previewVoice(voice,voice.previewText));
+        Button sample=card.findViewById(R.id.play_sample_button);sample.setVisibility("clone".equals(voice.kind)&&!voice.sampleUri.isEmpty()?View.VISIBLE:View.GONE);sample.setOnClickListener(view->startPlayback(Uri.parse(voice.sampleUri)));
+        card.findViewById(R.id.use_voice_button).setOnClickListener(view -> chooseVoice(voice.id));
+        Button edit=card.findViewById(R.id.edit_voice_button);edit.setVisibility(!voice.protectedVoice?View.VISIBLE:View.GONE);edit.setOnClickListener(view->editVoiceMetadata(voice));
+        Button delete = card.findViewById(R.id.delete_voice_button);
+        delete.setVisibility(!voice.protectedVoice ? View.VISIBLE : View.GONE);
+        delete.setOnClickListener(view -> new AlertDialog.Builder(this).setTitle("删除音色“" + voice.name + "”及其本地样本？")
+            .setMessage("已经生成的成品音频不受影响。")
+            .setNegativeButton("取消", null).setPositiveButton("删除", (d, which) -> { deletePrivateUri(voice.sampleUri);deletePrivateUri(voice.previewUri);mobileStore.removeVoice(voice.id);loadLibraryPage();refreshStudioVoices(null); }).show());
+        presetVoicesContainer.addView(card);
+    }
+
+    private void editVoiceMetadata(VoiceCatalog.VoiceOption voice){
+        LinearLayout fields=new LinearLayout(this);fields.setOrientation(LinearLayout.VERTICAL);int pad=(int)(20*getResources().getDisplayMetrics().density);fields.setPadding(pad,0,pad,0);
+        EditText name=new EditText(this);name.setHint("音色名称");name.setSingleLine(true);name.setFilters(new android.text.InputFilter[]{new android.text.InputFilter.LengthFilter(80)});name.setText(voice.name);fields.addView(name,new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT,LinearLayout.LayoutParams.WRAP_CONTENT));
+        EditText note=new EditText(this);note.setHint("使用备注");note.setFilters(new android.text.InputFilter[]{new android.text.InputFilter.LengthFilter(800)});note.setMinLines(3);note.setGravity(android.view.Gravity.TOP);note.setText(voice.description);fields.addView(note,new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT,LinearLayout.LayoutParams.WRAP_CONTENT));
+        AlertDialog dialog=new AlertDialog.Builder(this).setTitle("修改名称与备注").setView(fields).setNegativeButton("取消",null).setPositiveButton("保存",null).create();
+        dialog.setOnShowListener(ignored->dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(view->{String nextName=name.getText().toString().trim();if(nextName.isEmpty()){name.setError("请输入音色名称");return;}mobileStore.updateVoiceMetadata(voice.id,nextName,note.getText().toString().trim());dialog.dismiss();loadLibraryPage();refreshStudioVoices(voice.id);Toast.makeText(this,"音色名称和备注已更新",Toast.LENGTH_SHORT).show();}));dialog.show();
+    }
+
+    private void deletePrivateUri(String value){if(value==null||value.isEmpty())return;try{Uri uri=Uri.parse(value);if("file".equals(uri.getScheme())){File file=new File(uri.getPath());if(file.getAbsolutePath().startsWith(getFilesDir().getAbsolutePath()))file.delete();}}catch(Exception ignored){}}
+    
+    private void loadHistoryPage() {
+        purgeExpiredTrash();
+        reconcileMediaStore();
+        historyContainer.removeAllViews();
+        boolean trash = historyViewGroup.getCheckedRadioButtonId() == R.id.history_trash;
+        historyPageTitle.setText(trash?"查看已删除的生成记录":"查看每次生成的完整记录");historyPageDescription.setText(trash?"删除后保留七天，期间可恢复或永久删除。":"悬停快速查看，点击详情查看当时的文本、音色与指令。");
+        historyClearDateButton.setVisibility(historyDateFrom>0?View.VISIBLE:View.GONE);
+        List<MobileStore.Generation> items = filteredHistory();
+        selectedHistoryIds.retainAll(idsOf(items));
+        updatingHistorySelection=true;historySelectAll.setChecked(!items.isEmpty()&&selectedHistoryIds.size()==items.size());updatingHistorySelection=false;
+        historySelectedCount.setText("已选 "+selectedHistoryIds.size()+" 条");historyBulkTrash.setVisibility(trash?View.GONE:View.VISIBLE);historyBulkRestore.setVisibility(trash?View.VISIBLE:View.GONE);historyBulkPurge.setVisibility(trash?View.VISIBLE:View.GONE);
+        if (items.isEmpty()) {
+            historyEmptyText.setVisibility(View.VISIBLE);
+            historyEmptyText.setText(trash ? "回收站是空的\n删除的生成记录会在这里保留七天。" : getString(R.string.history_empty));
+            applyAppearance();return;
+        }
+        historyEmptyText.setVisibility(View.GONE);
+        for (MobileStore.Generation item : items) {
+            View card = getLayoutInflater().inflate(R.layout.history_card, historyContainer, false);
+            ((TextView) card.findViewById(R.id.file_name)).setText(item.voiceName + " · " + modeLabel(item.mode));
+            TextView status=card.findViewById(R.id.history_status);status.setText("completed".equals(item.status)?"完成":"failed".equals(item.status)?"失败":"处理中");status.setTextColor(getColor("failed".equals(item.status)?R.color.error:"running".equals(item.status)?R.color.ochre:R.color.mint_dark));status.setBackgroundTintList(android.content.res.ColorStateList.valueOf(getColor("failed".equals(item.status)?R.color.danger_soft:"running".equals(item.status)?R.color.ochre_soft:R.color.success_soft)));
+            ((TextView) card.findViewById(R.id.history_summary)).setText(item.text);
+            ((TextView) card.findViewById(R.id.file_time)).setText(new SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.getDefault()).format(new Date(item.createdAt)));
+            ((TextView) card.findViewById(R.id.file_size)).setText(formatFileSize(item.size));
+            Uri audioUri = item.uri.isEmpty()?null:Uri.parse(item.uri);
+            Button playHistory=card.findViewById(R.id.play_history_button);Button downloadHistory=card.findViewById(R.id.share_history_button);playHistory.setEnabled(audioUri!=null);downloadHistory.setEnabled(audioUri!=null);
+            playHistory.setOnClickListener(view -> { if(audioUri!=null){currentAudioUri = audioUri; startPlayback(audioUri);} });downloadHistory.setText(R.string.download);
+            downloadHistory.setOnClickListener(view -> {if(audioUri!=null)requestDownload(audioUri,item.format,item.fileName);});
+            CheckBox select=card.findViewById(R.id.history_select);select.setChecked(selectedHistoryIds.contains(item.id));select.setOnCheckedChangeListener((button,checked)->{if(checked)selectedHistoryIds.add(item.id);else selectedHistoryIds.remove(item.id);updateHistorySelectionUi(items);});
+            card.findViewById(R.id.detail_history_button).setOnClickListener(view -> showGenerationDetail(item));
+            Button delete = card.findViewById(R.id.delete_history_button);
+            delete.setText(trash ? R.string.delete_forever : R.string.move_to_trash);
+            delete.setOnClickListener(view -> {
+                if (!trash) { mobileStore.trash(item.id); loadHistoryPage(); }
+                else new AlertDialog.Builder(this).setTitle("永久删除这条记录？").setMessage("音频文件也会从手机中删除，此操作不可恢复。")
+                    .setNegativeButton("取消", null).setPositiveButton("永久删除", (d, which) -> { deleteGenerationMedia(item); mobileStore.removeGeneration(item.id); loadHistoryPage(); }).show();
+            });
+            Button restore=card.findViewById(R.id.restore_history_button);restore.setVisibility(trash?View.VISIBLE:View.GONE);restore.setOnClickListener(view->{mobileStore.restore(item.id);selectedHistoryIds.remove(item.id);loadHistoryPage();Toast.makeText(this,"记录已恢复",Toast.LENGTH_SHORT).show();});
+            historyContainer.addView(card);
+        }
+        applyAppearance();
+    }
+
+    private List<MobileStore.Generation> filteredHistory(){MobileStore.GenerationFilter f=new MobileStore.GenerationFilter();f.trash=historyViewGroup.getCheckedRadioButtonId()==R.id.history_trash;f.query=historySearch.getText().toString();f.mode=historyModeFilter.getSelectedItemPosition()==1?"preset":historyModeFilter.getSelectedItemPosition()==2?"design":historyModeFilter.getSelectedItemPosition()==3?"clone":"";f.source=historySourceFilter.getSelectedItemPosition()==1?"official":historySourceFilter.getSelectedItemPosition()==2?"builtin":historySourceFilter.getSelectedItemPosition()==3?"user":"";f.status=historyStatusFilter.getSelectedItemPosition()==1?"completed":historyStatusFilter.getSelectedItemPosition()==2?"failed":historyStatusFilter.getSelectedItemPosition()==3?"running":"";f.from=historyDateFrom;f.to=historyDateTo;return mobileStore.listGenerations(f);}
+    private Set<String> idsOf(List<MobileStore.Generation> items){Set<String> ids=new LinkedHashSet<>();for(MobileStore.Generation item:items)ids.add(item.id);return ids;}
+    private void updateHistorySelectionUi(List<MobileStore.Generation> items){historySelectedCount.setText("已选 "+selectedHistoryIds.size()+" 条");updatingHistorySelection=true;historySelectAll.setChecked(!items.isEmpty()&&selectedHistoryIds.size()==items.size());updatingHistorySelection=false;}
+    private String modeLabel(String mode){return "preset".equals(mode)||"预置合成".equals(mode)?"官方预置":"design".equals(mode)||"音色设计".equals(mode)?"设计音色":"克隆音色";}
+
+    private void chooseHistoryDate(){
+        java.util.Calendar now=java.util.Calendar.getInstance();new android.app.DatePickerDialog(this,(view,year,month,day)->{java.util.Calendar start=java.util.Calendar.getInstance();start.set(year,month,day,0,0,0);start.set(java.util.Calendar.MILLISECOND,0);historyDateFrom=start.getTimeInMillis();historyDateTo=historyDateFrom+86400000L-1;historyDateButton.setText(new SimpleDateFormat("yyyy-MM-dd",Locale.getDefault()).format(new Date(historyDateFrom)));selectedHistoryIds.clear();loadHistoryPage();},now.get(java.util.Calendar.YEAR),now.get(java.util.Calendar.MONTH),now.get(java.util.Calendar.DAY_OF_MONTH)).show();
+        historyDateButton.setOnLongClickListener(v->{historyDateFrom=0;historyDateTo=0;historyDateButton.setText(R.string.history_all_dates);loadHistoryPage();return true;});
+    }
+
+    private void bulkHistoryAction(String action){
+        if(selectedHistoryIds.isEmpty())return;Runnable perform=()->{for(String id:new ArrayList<>(selectedHistoryIds)){if("trash".equals(action))mobileStore.trash(id);else if("restore".equals(action))mobileStore.restore(id);else{for(MobileStore.Generation item:mobileStore.listGenerations(true,""))if(item.id.equals(id))deleteGenerationMedia(item);mobileStore.removeGeneration(id);}}int count=selectedHistoryIds.size();selectedHistoryIds.clear();loadHistoryPage();Toast.makeText(this,"purge".equals(action)?"已永久删除 "+count+" 条记录":"restore".equals(action)?"记录已恢复":"已移入回收站，7 天后永久删除",Toast.LENGTH_SHORT).show();};
+        if("purge".equals(action))new AlertDialog.Builder(this).setTitle("永久删除 "+selectedHistoryIds.size()+" 条记录及音频？").setMessage("此操作不可撤销。").setNegativeButton("取消",null).setPositiveButton("永久删除",(d,w)->perform.run()).show();else perform.run();
+    }
+
+    private void deleteGenerationMedia(MobileStore.Generation item){if(item.uri.isEmpty())return;try{Uri uri=Uri.parse(item.uri);if("content".equals(uri.getScheme()))getContentResolver().delete(uri,null,null);else deletePrivateUri(item.uri);}catch(Exception ignored){}}
+
+    private void showGenerationDetail(MobileStore.Generation item) {
+        String detail = "精确时间：" + new SimpleDateFormat("yyyy年MM月dd日 HH:mm:ss", Locale.getDefault()).format(new Date(item.createdAt))
+            + "\n音色来源：" + item.source + " · " + item.voiceName + "（" + modeLabel(item.mode) + "）\n音频 / 生成时长：" + (item.durationMs>0?String.format(Locale.getDefault(),"%.2f 秒",item.durationMs/1000f):"暂无")+" / "+(item.elapsedMs>0?String.format(Locale.getDefault(),"%.2f 秒",item.elapsedMs/1000f):"暂无")
+            + "\n模型与格式：" + item.model + " · " + item.format.toUpperCase(Locale.ROOT)+(item.error.isEmpty()?"":"\n错误："+item.error)
+            + "\n\n导演指令 / 音色描述：\n" + (item.direction.isEmpty() ? "无" : item.direction) + "\n\n完整文本稿：\n" + (item.text.isEmpty()?"由模型生成试听文本":item.text)+"\n\nToken usage：\n"+(item.usage.isEmpty()?"未返回":item.usage);
+        AlertDialog.Builder dialog=new AlertDialog.Builder(this).setTitle(R.string.history_detail_title).setMessage(detail).setNegativeButton("关闭",null);
+        if(item.deletedAt>0)dialog.setPositiveButton(R.string.restore,(d,which)->{mobileStore.restore(item.id);loadHistoryPage();});else if(!item.uri.isEmpty())dialog.setPositiveButton(R.string.download,(d,which)->requestDownload(Uri.parse(item.uri),item.format,item.fileName));dialog.show();
+    }
+    
+    private void loadWorkspacePage() {
+        purgeExpiredTrash();
+        reconcileMediaStore();
+        long[] stats = mobileStore.stats();
+        long voiceBytes=directorySize(new File(getFilesDir(),"voices"));long previewBytes=directorySize(new File(getFilesDir(),"previews"));
+        workspaceStatsText.setText("数据库\n"+formatFileSize(mobileStore.databaseBytes())+" · "+stats[3]+" 个项目\n\n生成音频\n"+formatFileSize(stats[1])+" · "+stats[0]+" 条记录\n\n音色样本\n"+formatFileSize(voiceBytes)+" · "+VoiceCatalog.all(mobileStore,getPreferencesStore()).size()+" 个音色\n\n试听缓存\n"+formatFileSize(previewBytes)+" · 可安全清理");
+        long last=getPreferencesStore().getLong("last_backup_at",0);workspaceLastBackup.setText(last>0?"最近备份："+new SimpleDateFormat("yyyy-MM-dd HH:mm",Locale.getDefault()).format(new Date(last)):getString(R.string.workspace_never_backup));
+    }
+    
+    private void loadSettingsPage() {
+        // 加载当前设置
+        updatingSettingsControls=true;
+        String fontSize = getPreferencesStore().getString("font_size", "standard");pendingFontSize=fontSize;
+        if ("small".equals(fontSize)) fontSizeGroup.check(R.id.font_small);
+        else if ("large".equals(fontSize)) fontSizeGroup.check(R.id.font_large);
+        else if ("extra-large".equals(fontSize)) fontSizeGroup.check(R.id.font_extra_large);
+        else fontSizeGroup.check(R.id.font_standard);
+        
+        String theme = getPreferencesStore().getString("theme", "iris");pendingTheme=theme;
+        if ("ocean".equals(theme)) themeGroup.check(R.id.theme_ocean);
+        else if ("forest".equals(theme)) themeGroup.check(R.id.theme_forest);
+        else if ("amber".equals(theme)) themeGroup.check(R.id.theme_amber);
+        else themeGroup.check(R.id.theme_iris);
+        updatingSettingsControls=false;
+        
+        // 显示 API 状态
+        try {
+            String apiKey = securePreferences.getApiKey();
+            if (apiKey.isEmpty()) {
+                settingsApiStatus.setText("尚未配置 API Key");
+                settingsApiStatus.setTextColor(getColor(R.color.error));
+            } else {
+                settingsApiStatus.setText("API Key 已配置");
+                settingsApiStatus.setTextColor(getColor(R.color.mint_dark));
+            }
+        } catch (Exception e) {
+            settingsApiStatus.setText("无法读取 API Key");
+            settingsApiStatus.setTextColor(getColor(R.color.error));
+        }
+        
+        String apiBase = getPreferencesStore().getString("api_base", DEFAULT_BASE);
+        settingsApiBase.setText(apiBase);
+        settingsApiKeyInput.setText("");
+        settingsClearApi.setChecked(false);settingsClearApi.setVisibility(hasSavedApiKey()?View.VISIBLE:View.GONE);
+        applyAppearance();
+    }
+    
+    private void openWorkspaceFolder() {
+        Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);
+        Uri initial=android.provider.DocumentsContract.buildDocumentUri("com.android.externalstorage.documents","primary:Music/ShengYu");intent.putExtra(android.provider.DocumentsContract.EXTRA_INITIAL_URI,initial);
+        try {
+            startActivity(Intent.createChooser(intent, "查看 Music/ShengYu 中的声音"));
+        } catch (Exception e) {
+            Toast.makeText(this, "请使用系统文件管理器访问 Music/ShengYu。", Toast.LENGTH_LONG).show();
+        }
+    }
+    
+    private String formatFileSize(long size) {
+        if (size < 1024) return size + " B";
+        if (size < 1024 * 1024) return String.format(Locale.getDefault(), "%.1f KB", size / 1024.0);
+        return String.format(Locale.getDefault(), "%.2f MB", size / 1024.0 / 1024.0);
+    }
+    private long directorySize(File directory){long total=0;if(directory==null||!directory.exists())return 0;File[] files=directory.listFiles();if(files!=null)for(File file:files)total+=file.isDirectory()?directorySize(file):file.length();return total;}
+
+    private void reconcileMediaStore() {
+        String[] projection = {MediaStore.Audio.Media._ID, MediaStore.Audio.Media.DISPLAY_NAME, MediaStore.Audio.Media.SIZE,
+            MediaStore.Audio.Media.DATE_ADDED, MediaStore.Audio.Media.MIME_TYPE};
+        String selection = MediaStore.Audio.Media.RELATIVE_PATH + "=?";
+        try (Cursor c = getContentResolver().query(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, projection, selection,
+            new String[]{Environment.DIRECTORY_MUSIC + "/ShengYu/"}, MediaStore.Audio.Media.DATE_ADDED + " DESC")) {
+            if (c == null) return;
+            while (c.moveToNext()) {
+                long mediaId = c.getLong(0); Uri uri = Uri.withAppendedPath(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, String.valueOf(mediaId));
+                if (mobileStore.hasUri(uri.toString())) continue;
+                MobileStore.Generation g = new MobileStore.Generation(); g.id="media:"+mediaId; g.uri=uri.toString(); g.fileName=c.getString(1);
+                g.text="由旧版声屿生成的音频"; g.direction=""; g.voiceName="历史音频"; g.mode="preset"; g.source="official"; g.status="completed"; g.model="MiMo TTS";
+                String mime=c.getString(4); g.format=mime != null && mime.contains("mpeg") ? "mp3" : "wav"; g.size=c.getLong(2); g.elapsedMs=0;
+                g.createdAt=c.getLong(3)*1000L; mobileStore.addGeneration(g);
+            }
+        } catch (Exception ignored) { }
+    }
+
+    private void requestDownload(Uri uri,String format,String suggestedName) {
+        pendingDownloadUri=uri;pendingDownloadFormat="mp3".equalsIgnoreCase(format)?"mp3":"wav";
+        String name=suggestedName==null||suggestedName.trim().isEmpty()?"ShengYu-"+new SimpleDateFormat("yyyyMMdd-HHmmss",Locale.US).format(new Date())+"."+pendingDownloadFormat:suggestedName;
+        if(!name.toLowerCase(Locale.ROOT).endsWith("."+pendingDownloadFormat))name+="."+pendingDownloadFormat;
+        Intent intent=new Intent(Intent.ACTION_CREATE_DOCUMENT);intent.addCategory(Intent.CATEGORY_OPENABLE);intent.setType("mp3".equals(pendingDownloadFormat)?"audio/mpeg":"audio/wav");intent.putExtra(Intent.EXTRA_TITLE,name);startActivityForResult(intent,EXPORT_AUDIO_REQUEST);
+    }
+
+    private void exportWorkspace() {
+        Intent intent = new Intent(Intent.ACTION_CREATE_DOCUMENT);
+        intent.addCategory(Intent.CATEGORY_OPENABLE); intent.setType("application/zip");
+        intent.putExtra(Intent.EXTRA_TITLE, "ShengYu-backup-" + new SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(new Date()) + ".zip");
+        startActivityForResult(intent, EXPORT_BACKUP_REQUEST);
+    }
+
+    private void importWorkspace() {
+        Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+        intent.addCategory(Intent.CATEGORY_OPENABLE); intent.setType("application/zip");
+        startActivityForResult(intent, IMPORT_BACKUP_REQUEST);
+    }
+
+    private void emptyTrash() {
+        java.util.List<MobileStore.Generation> trash = mobileStore.listGenerations(true, "");
+        if (trash.isEmpty()) { Toast.makeText(this, "回收站已经是空的", Toast.LENGTH_SHORT).show(); return; }
+        new AlertDialog.Builder(this).setTitle("清空回收站？").setMessage("将永久删除 " + trash.size() + " 条记录及对应音频，无法恢复。")
+            .setNegativeButton("取消", null).setPositiveButton("永久删除", (d, which) -> {
+                for (MobileStore.Generation item : trash) {
+                    deleteGenerationMedia(item);
+                    mobileStore.removeGeneration(item.id);
+                }
+                loadWorkspacePage(); Toast.makeText(this, "回收站已清空", Toast.LENGTH_SHORT).show();
+            }).show();
+    }
+
+    private void cleanupWorkspace(String action){
+        if("trash".equals(action)){emptyTrash();return;}List<MobileStore.Generation> targets="expired".equals(action)?mobileStore.expiredTrash():"failed".equals(action)?mobileStore.failedGenerations():new ArrayList<>();
+        if("previews".equals(action)){new AlertDialog.Builder(this).setTitle("删除全部固定试听缓存？").setMessage("下次试听需重新生成。").setNegativeButton("取消",null).setPositiveButton("清理",(d,w)->{File dir=new File(getFilesDir(),"previews");File[] files=dir.listFiles();int count=0;if(files!=null)for(File file:files)if(file.delete())count++;for(MobileStore.Voice voice:mobileStore.listVoices())mobileStore.setPreviewUri(voice.id,"");SharedPreferences.Editor editor=getPreferencesStore().edit();for(VoiceCatalog.VoiceOption voice:VoiceCatalog.system(getPreferencesStore()))editor.remove("preview_"+voice.id);editor.apply();loadWorkspacePage();Toast.makeText(this,"清理完成，处理 "+count+" 项",Toast.LENGTH_SHORT).show();}).show();return;}
+        for(MobileStore.Generation item:targets){deleteGenerationMedia(item);mobileStore.removeGeneration(item.id);}loadWorkspacePage();Toast.makeText(this,"清理完成，处理 "+targets.size()+" 项",Toast.LENGTH_SHORT).show();
+    }
+
+    private void purgeExpiredTrash(){for(MobileStore.Generation item:mobileStore.expiredTrash()){deleteGenerationMedia(item);mobileStore.removeGeneration(item.id);}}
+
+    private boolean saveApiFromSettings(boolean showToast) {
+        try {
+            String entered = settingsApiKeyInput.getText().toString().trim();
+            if(settingsClearApi.isChecked())securePreferences.clearApiKey();
+            else if (!entered.isEmpty()) { securePreferences.setApiKey(entered); settingsApiKeyInput.setText(""); }
+            String base = settingsApiBase.getText().toString().trim();
+            baseUrlInput.setText(base);
+            base=normalizeBaseUrl();
+            getPreferencesStore().edit().putString("api_base", base).putBoolean("onboarding_complete",!securePreferences.getApiKey().isEmpty()).apply();
+            if (showToast) Toast.makeText(this, "API 配置已保存", Toast.LENGTH_SHORT).show();
+            settingsApiStatus.setText(securePreferences.getApiKey().isEmpty()?"尚未配置 API Key":"API Key 已配置");settingsApiStatus.setTextColor(getColor(securePreferences.getApiKey().isEmpty()?R.color.error:R.color.mint_dark));return true;
+        } catch (Exception error) {
+            settingsApiStatus.setText(error.getMessage()); settingsApiStatus.setTextColor(getColor(R.color.error)); return false;
+        }
+    }
+
+    private void applyAppearance() {
+        String font = pendingFontSize;
+        float scale = "small".equals(font) ? 0.875f : "large".equals(font) ? 1.125f : "extra-large".equals(font) ? 1.25f : 1f;
+        scaleText(studioScreen, scale);
+        int primary=themePrimaryColor();int soft=themeSoftColor(primary);
+        applyThemeColors(studioScreen,primary,soft);
+        int[] primaryButtons = {R.id.generate_button, R.id.share_button, R.id.settings_save_button};
+        for (int id : primaryButtons) { View v=findViewById(id); if (v instanceof Button) ((Button)v).setBackgroundTintList(android.content.res.ColorStateList.valueOf(primary)); }
+        int[] navIds={R.id.nav_create,R.id.nav_library,R.id.nav_history,R.id.nav_workspace,R.id.open_settings_button};for(int id:navIds){Button nav=findViewById(id);styleNavButton(nav,nav==currentNavButton,primary,soft);}
+        styleModeTabs(primary,soft);
+        progressBar.setIndeterminateTintList(android.content.res.ColorStateList.valueOf(primary));
+    }
+
+    private int themePrimaryColor(){String theme=pendingTheme;return android.graphics.Color.parseColor("ocean".equals(theme)?"#2879D7":"forest".equals(theme)?"#278368":"amber".equals(theme)?"#C47724":"#6C5CE7");}
+    private int themeSoftColor(int primary){return android.graphics.Color.argb(28,android.graphics.Color.red(primary),android.graphics.Color.green(primary),android.graphics.Color.blue(primary));}
+    private void styleNavButton(Button button,boolean active,int primary,int soft){if(button==null)return;android.graphics.drawable.GradientDrawable background=new android.graphics.drawable.GradientDrawable();background.setColor(active?soft:android.graphics.Color.TRANSPARENT);background.setCornerRadius(13*getResources().getDisplayMetrics().density);button.setBackground(background);button.setBackgroundTintList(null);int tint=active?primary:getColor(R.color.muted);button.setTextColor(tint);button.setCompoundDrawableTintList(android.content.res.ColorStateList.valueOf(tint));}
+    private int mixWithWhite(int color,float amount){return android.graphics.Color.rgb((int)(android.graphics.Color.red(color)*(1-amount)+255*amount),(int)(android.graphics.Color.green(color)*(1-amount)+255*amount),(int)(android.graphics.Color.blue(color)*(1-amount)+255*amount));}
+    private android.graphics.drawable.GradientDrawable roundedSurface(int fill,int stroke,float radius){android.graphics.drawable.GradientDrawable shape=new android.graphics.drawable.GradientDrawable();shape.setColor(fill);shape.setCornerRadius(radius*getResources().getDisplayMetrics().density);if(stroke!=android.graphics.Color.TRANSPARENT)shape.setStroke((int)getResources().getDisplayMetrics().density,stroke);return shape;}
+    private android.graphics.drawable.StateListDrawable secondarySurface(int primary,int soft){android.graphics.drawable.StateListDrawable states=new android.graphics.drawable.StateListDrawable();states.addState(new int[]{android.R.attr.state_pressed},roundedSurface(soft,mixWithWhite(primary,.38f),11));states.addState(new int[]{},roundedSurface(getColor(R.color.surface),mixWithWhite(primary,.58f),11));return states;}
+    private void styleModeTabs(int primary,int soft){int selected=modeGroup.getCheckedRadioButtonId();int[] ids={R.id.mode_preset,R.id.mode_design,R.id.mode_clone};for(int id:ids){android.widget.RadioButton tab=findViewById(id);boolean active=id==selected;tab.setBackground(roundedSurface(active?soft:android.graphics.Color.TRANSPARENT,active?mixWithWhite(primary,.48f):android.graphics.Color.TRANSPARENT,11));tab.setCompoundDrawableTintList(android.content.res.ColorStateList.valueOf(primary));}}
+
+    private void applyThemeColors(View view,int primary,int soft){
+        if(view instanceof TextView){TextView text=(TextView)view;Integer base=baseTextColors.get(text);if(base==null){base=text.getCurrentTextColor();baseTextColors.put(text,base);}if(base==getColor(R.color.iris)||base==getColor(R.color.iris_hover)){text.setTextColor(primary);if(text instanceof Button)((Button)text).setCompoundDrawableTintList(android.content.res.ColorStateList.valueOf(primary));}}
+        if(view instanceof Button){Button button=(Button)view;if("secondary".equals(String.valueOf(button.getTag()))){button.setBackground(secondarySurface(primary,soft));button.setBackgroundTintList(null);}else{android.content.res.ColorStateList tint=button.getBackgroundTintList();Integer base=baseBackgroundTints.get(button);if(base==null&&tint!=null){base=tint.getDefaultColor();baseBackgroundTints.put(button,base);}if(base!=null){if(base==getColor(R.color.iris))button.setBackgroundTintList(android.content.res.ColorStateList.valueOf(primary));else if(base==getColor(R.color.iris_soft))button.setBackgroundTintList(android.content.res.ColorStateList.valueOf(soft));}}}
+        if(view instanceof android.widget.CompoundButton)((android.widget.CompoundButton)view).setButtonTintList(android.content.res.ColorStateList.valueOf(primary));
+        if(view instanceof ViewGroup){ViewGroup group=(ViewGroup)view;for(int i=0;i<group.getChildCount();i++)applyThemeColors(group.getChildAt(i),primary,soft);}
+    }
+
+    private void scaleText(View view, float scale) {
+        if (view instanceof TextView) {
+            TextView text = (TextView) view;
+            Float base = baseTextSizes.get(text);
+            if (base == null) { base = text.getTextSize() / getResources().getDisplayMetrics().scaledDensity; baseTextSizes.put(text, base); }
+            text.setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, base * scale);
+        }
+        if (view instanceof ViewGroup) {
+            ViewGroup group=(ViewGroup)view; for (int i=0;i<group.getChildCount();i++) scaleText(group.getChildAt(i), scale);
+        }
+    }
+
+    private void loadSettings() {
+        baseUrlInput.setText(getPreferencesStore().getString("api_base", DEFAULT_BASE));
+        try {
+            boolean configured = !securePreferences.getApiKey().isEmpty();
+            if (configured) apiKeyInput.setHint(R.string.api_key_saved_hint);
+            showStudio(configured && getPreferencesStore().getBoolean("onboarding_complete", false));
+        } catch (Exception error) {
+            showStudio(false);
+            setStatus("无法读取安全存储，请重新保存 API Key。", true);
+        }
+    }
+
+    private void showStudio(boolean show) {
+        studioScreen.setVisibility(show ? View.VISIBLE : View.GONE);
+        setupScreen.setVisibility(show ? View.GONE : View.VISIBLE);
+        setupBackButton.setVisibility(show || hasSavedApiKey() ? View.VISIBLE : View.INVISIBLE);
+        clearKeyButton.setVisibility(hasSavedApiKey()?View.VISIBLE:View.GONE);
+        if(show)checkMimoHealth();
+    }
+
+    private void checkMimoHealth(){
+        if(!hasSavedApiKey()){healthStatus.setText("等待 API Key");healthStatus.setTextColor(getColor(R.color.error));return;}healthStatus.setText("正在连接");executor.execute(()->{try{HttpResult result=request(getPreferencesStore().getString("api_base",DEFAULT_BASE)+"/models","GET",securePreferences.getApiKey(),null);runOnUiThread(()->{healthStatus.setText(result.code>=200&&result.code<300?"API 已连接":"连接异常");healthStatus.setTextColor(getColor(result.code>=200&&result.code<300?R.color.mint_dark:R.color.error));});}catch(Exception error){runOnUiThread(()->{healthStatus.setText("连接异常");healthStatus.setTextColor(getColor(R.color.error));});}});
+    }
+
+    private boolean hasSavedApiKey() {
+        try { return !securePreferences.getApiKey().isEmpty(); }
+        catch (Exception ignored) { return false; }
+    }
+
+    private SharedPreferences getPreferencesStore() {
+        return getSharedPreferences("shengyu_settings", MODE_PRIVATE);
+    }
+
+    private void updateMode(int checkedId) {
+        boolean preset = checkedId == R.id.mode_preset;
+        boolean design = checkedId == R.id.mode_design;
+        presetControls.setVisibility(preset ? View.VISIBLE : View.GONE);
+        designControls.setVisibility(design ? View.VISIBLE : View.GONE);
+        cloneControls.setVisibility(!preset && !design ? View.VISIBLE : View.GONE);
+        boolean synthesisFields=preset;
+        directionLabel.setVisibility(synthesisFields?View.VISIBLE:View.GONE);directionInput.setVisibility(synthesisFields?View.VISIBLE:View.GONE);
+        speechLabel.setVisibility(synthesisFields?View.VISIBLE:View.GONE);textInput.setVisibility(synthesisFields?View.VISIBLE:View.GONE);textCounter.setVisibility(synthesisFields?View.VISIBLE:View.GONE);
+        tagsCard.setVisibility(synthesisFields?View.VISIBLE:View.GONE);outputResultPanel.setVisibility(synthesisFields?View.VISIBLE:View.GONE);currentResultCard.setVisibility(View.GONE);recentVersionsCard.setVisibility(synthesisFields?View.VISIBLE:View.GONE);
+        creatorEyebrow.setText(preset?"合成音频":design?"设计音色":"克隆音色");creatorTitle.setText(preset?"选择音色并合成音频":design?"描述你需要的声音":"从授权样本创建音色");creatorDescription.setVisibility(preset?View.GONE:View.VISIBLE);creatorDescription.setText(design?R.string.design_lead_hint:R.string.clone_lead_hint);
+        scheduleProjectSave();
+    }
+
+    private String normalizeBaseUrl() throws Exception {
+        String value = baseUrlInput.getText().toString().trim();
+        if (value.endsWith("/")) value = value.substring(0, value.length() - 1);
+        if (value.endsWith("/chat/completions")) value = value.substring(0, value.length() - "/chat/completions".length());
+        URI uri = new URI(value);
+        if (!"https".equalsIgnoreCase(uri.getScheme()) || uri.getHost() == null) {
+            throw new IllegalArgumentException("API Base URL 必须是有效的 HTTPS 地址。");
+        }
+        return value;
+    }
+
+    private String saveSettings() throws Exception {
+        String enteredKey = apiKeyInput.getText().toString().trim();
+        if (!enteredKey.isEmpty()) {
+            securePreferences.setApiKey(enteredKey);
+            apiKeyInput.setText("");
+            apiKeyInput.setHint(R.string.api_key_saved_hint);
+        }
+        String key = securePreferences.getApiKey();
+        if (key.isEmpty()) throw new IllegalArgumentException("请先填写 MiMo API Key。");
+        String base = normalizeBaseUrl();
+        getPreferencesStore().edit().putString("api_base", base).apply();
+        return key;
+    }
+
+    private void saveAndEnterStudio() {
+        try {
+            saveSettings();
+            getPreferencesStore().edit().putBoolean("onboarding_complete",true).apply();
+            setStatus("API 配置已加密保存在本机。",false);
+            showStudio(true);
+        } catch(Exception error) {
+            setStatus(error.getMessage(),true);
+        }
+    }
+
+    private void clearApiKey() {
+        try {
+            securePreferences.clearApiKey();
+            getPreferencesStore().edit().putBoolean("onboarding_complete", false).apply();
+            apiKeyInput.setText("");
+            apiKeyInput.setHint(R.string.api_key_hint);
+            showStudio(false);
+            setStatus("本机保存的 API Key 已清除。", false);
+        } catch (Exception error) {
+            setStatus("清除 API Key 失败。", true);
+        }
+    }
+
+    private void chooseCloneSample() {
+        Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+        intent.addCategory(Intent.CATEGORY_OPENABLE);
+        intent.setType("audio/*");
+        intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION);
+        startActivityForResult(intent, PICK_AUDIO_REQUEST);
+    }
+
+    @Override
+    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+        if (resultCode != RESULT_OK || data == null || data.getData() == null) return;
+        if(requestCode==EXPORT_AUDIO_REQUEST){Uri source=pendingDownloadUri,target=data.getData();pendingDownloadUri=null;if(source==null)return;executor.execute(()->{try(InputStream input=getContentResolver().openInputStream(source);OutputStream output=getContentResolver().openOutputStream(target)){if(input==null||output==null)throw new IOException("无法读写音频文件。");byte[] buffer=new byte[8192];int count;while((count=input.read(buffer))!=-1)output.write(buffer,0,count);runOnUiThread(()->Toast.makeText(this,"音频已下载",Toast.LENGTH_SHORT).show());}catch(Exception error){runOnUiThread(()->Toast.makeText(this,"下载失败："+errorMessage(error),Toast.LENGTH_LONG).show());}});return;}
+        if (requestCode == EXPORT_BACKUP_REQUEST) {
+            Uri target=data.getData();executor.execute(()->{try(OutputStream output=getContentResolver().openOutputStream(target)){if(output==null)throw new IOException("无法创建备份文件。");WorkspaceArchive.exportZip(output,mobileStore,getContentResolver(),getPreferencesStore());getPreferencesStore().edit().putLong("last_backup_at",System.currentTimeMillis()).apply();runOnUiThread(()->{loadWorkspacePage();Toast.makeText(this,"ZIP 工作区备份已导出",Toast.LENGTH_SHORT).show();});}catch(Exception error){runOnUiThread(()->Toast.makeText(this,"导出失败："+errorMessage(error),Toast.LENGTH_LONG).show());}});
+            return;
+        }
+        if (requestCode == IMPORT_BACKUP_REQUEST) {
+            Uri source=data.getData();new AlertDialog.Builder(this).setTitle("导入备份").setMessage("将以合并方式恢复备份，现有数据不会被覆盖。继续？").setNegativeButton("取消",null).setPositiveButton("合并恢复",(d,w)->executor.execute(()->{try(InputStream input=getContentResolver().openInputStream(source)){if(input==null)throw new IOException("无法读取备份文件。");WorkspaceArchive.importZip(input,getCacheDir(),getFilesDir(),mobileStore,getContentResolver(),getPreferencesStore());runOnUiThread(()->{refreshStudioVoices(null);loadWorkspacePage();Toast.makeText(this,"备份已合并恢复",Toast.LENGTH_SHORT).show();});}catch(Exception error){runOnUiThread(()->Toast.makeText(this,"恢复失败："+errorMessage(error),Toast.LENGTH_LONG).show());}})).show();
+            return;
+        }
+        if (requestCode != PICK_AUDIO_REQUEST) return;
+        Uri selectedSample = data.getData();
+        try {
+            getContentResolver().takePersistableUriPermission(selectedSample, Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        } catch (SecurityException ignored) { }
+        prepareCloneSample(selectedSample,displayName(selectedSample));
+    }
+
+    private String displayName(Uri uri) {
+        try (Cursor cursor = getContentResolver().query(uri, new String[]{OpenableColumns.DISPLAY_NAME}, null, null, null)) {
+            if (cursor != null && cursor.moveToFirst()) return cursor.getString(0);
+        }
+        return "已选择音频样本";
+    }
+
+    private void generateSelected(boolean instant){
+        if(selectedVoiceOption==null){setStatus("请先选择音色。",true);return;}String text=textInput.getText().toString().trim();if(text.isEmpty()||text.length()>16000){setStatus("请输入 1–16000 字的播报文本。",true);return;}
+        rememberVoice(selectedVoiceOption.id);if(instant&&selectedVoiceOption.streaming)streamVoiceAudio(selectedVoiceOption,text,directionInput.getText().toString().trim());else requestVoiceAudio(selectedVoiceOption,text,directionInput.getText().toString().trim(),instant?"wav":formatSpinner.getSelectedItemPosition()==1?"mp3":"wav",false,instant);
+    }
+
+    private void streamVoiceAudio(VoiceCatalog.VoiceOption voice,String text,String direction){
+        final String key,base;try{key=saveSettings();base=normalizeBaseUrl();}catch(Exception error){setStatus(error.getMessage(),true);return;}final long startedAt=System.currentTimeMillis();final String generationId=java.util.UUID.randomUUID().toString();MobileStore.Generation running=new MobileStore.Generation();running.id=generationId;running.projectId=currentProject==null?"":currentProject.id;running.text=text;running.direction=direction;running.voiceId=voice.id;running.voiceName=voice.name;running.mode=voice.kind;running.source=voice.origin;running.model=modelForVoice(voice);running.format="pcm16";running.status="running";running.createdAt=startedAt;mobileStore.addGeneration(running);streamingActive=true;instantPreviewButton.setText("关闭即时试听");setBusy(true,"正在建立低延迟音频流…");
+        executor.execute(()->{ByteArrayOutputStream pcm=new ByteArrayOutputStream();try{
+            JSONObject payload=buildPayloadForVoice(voice,text,direction,"pcm16");payload.getJSONObject("audio").put("format","pcm16");payload.put("stream",true);byte[] body=payload.toString().getBytes(StandardCharsets.UTF_8);
+            HttpURLConnection connection=(HttpURLConnection)new URL(base+"/chat/completions").openConnection();activeStreamConnection=connection;connection.setRequestMethod("POST");connection.setConnectTimeout(20_000);connection.setReadTimeout(180_000);connection.setDoOutput(true);connection.setRequestProperty("Content-Type","application/json; charset=utf-8");connection.setRequestProperty("Accept","text/event-stream");connection.setRequestProperty("api-key",key);connection.setFixedLengthStreamingMode(body.length);try(OutputStream out=connection.getOutputStream()){out.write(body);}int code=connection.getResponseCode();if(code<200||code>=300)throw new IOException(friendlyError(code));
+            int min=AudioTrack.getMinBufferSize(24000,AudioFormat.CHANNEL_OUT_MONO,AudioFormat.ENCODING_PCM_16BIT);streamTrack=new AudioTrack.Builder().setAudioAttributes(new AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA).setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build()).setAudioFormat(new AudioFormat.Builder().setSampleRate(24000).setEncoding(AudioFormat.ENCODING_PCM_16BIT).setChannelMask(AudioFormat.CHANNEL_OUT_MONO).build()).setBufferSizeInBytes(Math.max(min,48000)).setTransferMode(AudioTrack.MODE_STREAM).build();streamTrack.play();
+            String contentType=connection.getContentType()==null?"":connection.getContentType();if(contentType.contains("application/json")){JSONObject response=new JSONObject(new String(readStream(connection.getInputStream()),StandardCharsets.UTF_8));String encoded=response.getJSONArray("choices").getJSONObject(0).getJSONObject("message").getJSONObject("audio").optString("data");if(!encoded.isEmpty()){byte[] bytes=Base64.decode(encoded,Base64.DEFAULT);pcm.write(bytes);streamTrack.write(bytes,0,bytes.length);}}else try(BufferedReader reader=new BufferedReader(new InputStreamReader(connection.getInputStream(),StandardCharsets.UTF_8))){String line;while(streamingActive&&(line=reader.readLine())!=null){if(!line.startsWith("data:"))continue;String raw=line.substring(5).trim();if(raw.isEmpty()||"[DONE]".equals(raw))continue;try{JSONObject chunk=new JSONObject(raw);String encoded=chunk.getJSONArray("choices").getJSONObject(0).getJSONObject("delta").getJSONObject("audio").optString("data");if(!encoded.isEmpty()){byte[] bytes=Base64.decode(encoded,Base64.DEFAULT);pcm.write(bytes);streamTrack.write(bytes,0,bytes.length);}}catch(Exception ignored){}}}
+            if(!streamingActive){mobileStore.removeGeneration(generationId);return;}if(pcm.size()==0)throw new IOException("流式响应结束，但没有收到音频数据。");byte[] wav=pcm16ToWav(pcm.toByteArray(),24000);Uri saved=saveAudio(wav,"wav");MobileStore.Generation record=running;record.uri=saved.toString();record.fileName=displayName(saved);record.status="completed";record.size=wav.length;record.elapsedMs=System.currentTimeMillis()-startedAt;record.durationMs=pcm.size()*1000L/(24000*2);mobileStore.addGeneration(record);currentAudioUri=saved;runOnUiThread(()->{showResultMetadata("wav",wav.length);setStatus("试听完成，WAV 已保存。",false);loadRecentVersions();});
+        }catch(Exception error){if(streamingActive){MobileStore.Generation failed=running;failed.status="failed";failed.error=errorMessage(error);failed.elapsedMs=System.currentTimeMillis()-startedAt;mobileStore.addGeneration(failed);runOnUiThread(()->setStatus(errorMessage(error),true));}else mobileStore.removeGeneration(generationId);}
+        finally{releaseStream();runOnUiThread(()->{streamingActive=false;instantPreviewButton.setText(R.string.instant_preview);setBusy(false,null);});}});
+    }
+
+    private void stopInstantPreview(){streamingActive=false;if(activeStreamConnection!=null)activeStreamConnection.disconnect();releaseStream();instantPreviewButton.setText(R.string.instant_preview);setBusy(false,null);setStatus("即时试听已关闭。",false);}
+    private void releaseStream(){if(streamTrack!=null){try{streamTrack.stop();}catch(Exception ignored){}streamTrack.release();streamTrack=null;}if(activeStreamConnection!=null){activeStreamConnection.disconnect();activeStreamConnection=null;}}
+    private byte[] pcm16ToWav(byte[] pcm,int sampleRate)throws Exception{ByteArrayOutputStream out=new ByteArrayOutputStream();int data=pcm.length;writeAscii(out,"RIFF");writeLe32(out,36+data);writeAscii(out,"WAVEfmt ");writeLe32(out,16);writeLe16(out,1);writeLe16(out,1);writeLe32(out,sampleRate);writeLe32(out,sampleRate*2);writeLe16(out,2);writeLe16(out,16);writeAscii(out,"data");writeLe32(out,data);out.write(pcm);return out.toByteArray();}
+    private void writeAscii(ByteArrayOutputStream out,String value)throws Exception{out.write(value.getBytes(StandardCharsets.US_ASCII));}private void writeLe32(ByteArrayOutputStream out,int value){out.write(value&255);out.write(value>>8&255);out.write(value>>16&255);out.write(value>>24&255);}private void writeLe16(ByteArrayOutputStream out,int value){out.write(value&255);out.write(value>>8&255);}
+
+    private void requestVoiceAudio(VoiceCatalog.VoiceOption voice,String text,String direction,String format,boolean previewOnly,boolean instant){
+        final String key,base;try{key=saveSettings();base=normalizeBaseUrl();}catch(Exception error){setStatus(error.getMessage(),true);return;}
+        final long startedAt=System.currentTimeMillis();final MobileStore.Generation running=new MobileStore.Generation();if(!previewOnly){running.id=java.util.UUID.randomUUID().toString();running.projectId=currentProject==null?"":currentProject.id;running.text=text;running.direction="design".equals(voice.kind)?voice.description:direction;running.voiceId=voice.id;running.voiceName=voice.name;running.mode=voice.kind;running.source=voice.origin;running.model=modelForVoice(voice);running.format=format;running.status="running";running.createdAt=startedAt;mobileStore.addGeneration(running);}setBusy(true,previewOnly?"正在准备试听…":instant?"正在生成完整试听…":"正在合成这段声音…");
+        executor.execute(()->{
+            MobileStore.Generation record=null;
+            try{
+                JSONObject payload=buildPayloadForVoice(voice,text,direction,format);HttpResult result=requestWithRetry(base+"/chat/completions",key,payload.toString());if(result.code<200||result.code>=300)throw new IOException(friendlyError(result.code));
+                JSONObject body=new JSONObject(result.body);String data=body.getJSONArray("choices").getJSONObject(0).getJSONObject("message").getJSONObject("audio").getString("data");byte[] audio=Base64.decode(data,Base64.DEFAULT);
+                if(previewOnly){Uri uri=savePreviewAudio(audio,format,voice.id);if(voice.id.startsWith("system-"))getPreferencesStore().edit().putString("preview_"+voice.id,uri.toString()).apply();else mobileStore.setPreviewUri(voice.id,uri.toString());currentAudioUri=uri;runOnUiThread(()->{startPlayback(uri);setStatus("试听已生成并播放。",false);refreshStudioVoices(voice.id);});return;}
+                Uri saved=saveAudio(audio,format);record=running;record.uri=saved.toString();record.fileName=displayName(saved);record.status="completed";record.usage=body.optJSONObject("usage")==null?"":body.optJSONObject("usage").toString();record.size=audio.length;record.elapsedMs=System.currentTimeMillis()-startedAt;record.durationMs=audioDuration(saved);mobileStore.addGeneration(record);currentAudioUri=saved;
+                runOnUiThread(()->{showResult(saved,format,audio.length);if(instant)setStatus("试听已生成并播放，同时保存到最近版本。",false);loadRecentVersions();});
+            }catch(Exception error){
+                if(!previewOnly){MobileStore.Generation failed=running;failed.status="failed";failed.error=errorMessage(error);failed.elapsedMs=System.currentTimeMillis()-startedAt;mobileStore.addGeneration(failed);}runOnUiThread(()->{setStatus(errorMessage(error),true);loadRecentVersions();});
+            }finally{runOnUiThread(()->setBusy(false,null));}
+        });
+    }
+
+    private JSONObject buildPayloadForVoice(VoiceCatalog.VoiceOption voice,String text,String direction,String format)throws Exception{
+        JSONArray messages=new JSONArray();JSONObject audio=new JSONObject().put("format",format);String model=modelForVoice(voice);
+        if("design".equals(voice.kind)){messages.put(message("user",voice.value.isEmpty()?voice.description:voice.value));messages.put(message("assistant",text));audio.put("optimize_text_preview",false);}
+        else if("clone".equals(voice.kind)){if(!direction.isEmpty())messages.put(message("user",direction));messages.put(message("assistant",text));audio.put("voice",cloneVoiceDataUrl(Uri.parse(voice.sampleUri)));}
+        else{if(!direction.isEmpty())messages.put(message("user",direction));messages.put(message("assistant",text));audio.put("voice",voice.providerVoiceId);}
+        return new JSONObject().put("model",model).put("messages",messages).put("audio",audio);
+    }
+
+    private String modelForVoice(VoiceCatalog.VoiceOption voice){return "design".equals(voice.kind)?"mimo-v2.5-tts-voicedesign":"clone".equals(voice.kind)?"mimo-v2.5-tts-voiceclone":"mimo-v2.5-tts";}
+    private String cloneVoiceDataUrl(Uri uri)throws Exception{Uri previous=cloneSampleUri;try{cloneSampleUri=uri;return cloneVoiceDataUrl();}finally{cloneSampleUri=previous;}}
+
+    private Uri savePreviewAudio(byte[] bytes,String format,String voiceId)throws Exception{
+        File dir=new File(getFilesDir(),"previews");if(!dir.exists()&&!dir.mkdirs())throw new IOException("无法创建试听缓存目录。");File file=new File(dir,safeName(voiceId)+("mp3".equals(format)?".mp3":".wav"));try(OutputStream output=new java.io.FileOutputStream(file)){output.write(bytes);}return Uri.fromFile(file);
+    }
+
+    private long audioDuration(Uri uri){
+        MediaMetadataRetriever retriever=new MediaMetadataRetriever();try{retriever.setDataSource(this,uri);String value=retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION);return value==null?0:Long.parseLong(value);}catch(Exception ignored){return 0;}finally{try{retriever.release();}catch(Exception ignored){}}
+    }
+
+    private void loadRecentVersions(){
+        recentVersionsContainer.removeAllViews();MobileStore.GenerationFilter filter=new MobileStore.GenerationFilter();filter.status="completed";List<MobileStore.Generation> items=mobileStore.listGenerations(filter);if(items.size()>5)items=items.subList(0,5);recentVersionsEmpty.setVisibility(items.isEmpty()?View.VISIBLE:View.GONE);
+        for(MobileStore.Generation item:items){LinearLayout row=new LinearLayout(this);row.setOrientation(LinearLayout.VERTICAL);row.setPadding(8,8,8,12);CheckBox select=new CheckBox(this);select.setText(item.voiceName+" · "+new SimpleDateFormat("HH:mm",Locale.getDefault()).format(new Date(item.createdAt)));select.setChecked(comparisonIds.contains(item.id));select.setOnCheckedChangeListener((button,checked)->{if(checked){if(comparisonIds.size()>=2){button.setChecked(false);Toast.makeText(this,"最多选择 2 个版本",Toast.LENGTH_SHORT).show();return;}comparisonIds.add(item.id);}else comparisonIds.remove(item.id);renderComparison();});row.addView(select);LinearLayout actions=new LinearLayout(this);actions.setOrientation(LinearLayout.HORIZONTAL);Button play=new Button(this);play.setText(R.string.play_audio);play.setAllCaps(false);play.setOnClickListener(v->startPlayback(Uri.parse(item.uri)));Button copy=new Button(this);copy.setText(R.string.copy_configuration);copy.setAllCaps(false);copy.setOnClickListener(v->copyGenerationConfiguration(item));Button download=new Button(this);download.setText(R.string.download);download.setAllCaps(false);download.setOnClickListener(v->requestDownload(Uri.parse(item.uri),item.format,item.fileName));actions.addView(play,new LinearLayout.LayoutParams(0,LinearLayout.LayoutParams.WRAP_CONTENT,1));actions.addView(copy,new LinearLayout.LayoutParams(0,LinearLayout.LayoutParams.WRAP_CONTENT,1));actions.addView(download,new LinearLayout.LayoutParams(0,LinearLayout.LayoutParams.WRAP_CONTENT,1));row.addView(actions);recentVersionsContainer.addView(row);}
+        renderComparison();
+        applyAppearance();
+    }
+
+    private void copyGenerationConfiguration(MobileStore.Generation item){
+        textInput.setText(item.text);directionInput.setText(item.direction);formatSpinner.setSelection("mp3".equals(item.format)?1:0);chooseVoice(item.voiceId);Toast.makeText(this,"配置已复制",Toast.LENGTH_SHORT).show();
+    }
+
+    private void renderComparison(){
+        abCompareContainer.removeAllViews();if(comparisonIds.size()!=2){abCompareContainer.setVisibility(View.GONE);return;}abCompareContainer.setVisibility(View.VISIBLE);TextView title=new TextView(this);title.setText("A / B 对比 · 让耳朵做最后的决定");title.setTextColor(getColor(R.color.ink));title.setTextSize(15);title.setTypeface(null,android.graphics.Typeface.BOLD);abCompareContainer.addView(title);List<MobileStore.Generation> all=mobileStore.listGenerations(false,"");int index=0;for(String id:comparisonIds)for(MobileStore.Generation item:all)if(item.id.equals(id)){Button button=new Button(this);button.setText((index++==0?"A · ":"B · ")+item.voiceName);button.setAllCaps(false);button.setOnClickListener(v->startPlayback(Uri.parse(item.uri)));abCompareContainer.addView(button);break;}
+    }
+
+    private JSONObject message(String role, String content) throws JSONException {
+        return new JSONObject().put("role", role).put("content", content);
+    }
+
+    private String cloneVoiceDataUrl() throws Exception {
+        byte[] bytes = readAllBytes(cloneSampleUri);
+        if (bytes.length == 0 || ((bytes.length + 2L) / 3L) * 4L > MAX_CLONE_BASE64_BYTES) {
+            throw new IllegalArgumentException("克隆样本转换为 Base64 后不能超过 10 MB。");
+        }
+        String mime;
+        if (isWav(bytes)) mime = "audio/wav";
+        else if (isMp3(bytes)) mime = "audio/mpeg";
+        else throw new IllegalArgumentException("克隆样本仅支持真实的 MP3 或 WAV 文件。");
+        return "data:" + mime + ";base64," + Base64.encodeToString(bytes, Base64.NO_WRAP);
+    }
+
+    private byte[] readAllBytes(Uri uri) throws Exception {
+        try (InputStream input = getContentResolver().openInputStream(uri); ByteArrayOutputStream output = new ByteArrayOutputStream()) {
+            if (input == null) throw new IOException("无法读取授权样本。");
+            byte[] buffer = new byte[8192];
+            int read;
+            while ((read = input.read(buffer)) >= 0) {
+                output.write(buffer, 0, read);
+                if (output.size() > 8 * 1024 * 1024) throw new IllegalArgumentException("授权样本过大，请选择更短的音频。");
+            }
+            return output.toByteArray();
+        }
+    }
+
+    private boolean isWav(byte[] bytes) {
+        return bytes.length >= 12 && bytes[0] == 'R' && bytes[1] == 'I' && bytes[2] == 'F' && bytes[3] == 'F' && bytes[8] == 'W' && bytes[9] == 'A' && bytes[10] == 'V' && bytes[11] == 'E';
+    }
+
+    private boolean isMp3(byte[] bytes) {
+        return (bytes.length >= 3 && bytes[0] == 'I' && bytes[1] == 'D' && bytes[2] == '3')
+            || (bytes.length >= 2 && (bytes[0] & 0xff) == 0xff && (bytes[1] & 0xe0) == 0xe0);
+    }
+
+    private HttpResult requestWithRetry(String url, String key, String body) throws Exception {
+        HttpResult last = null;
+        for (int attempt = 0; attempt < 3; attempt++) {
+            last = request(url, "POST", key, body);
+            if (last.code >= 200 && last.code < 300) return last;
+            if (last.code != 429 && last.code != 500 && last.code != 502 && last.code != 503 && last.code != 504) return last;
+            Thread.sleep(500L * (1L << attempt));
+        }
+        return last;
+    }
+
+    private HttpResult request(String url, String method, String key, String body) throws Exception {
+        HttpURLConnection connection = (HttpURLConnection) new URL(url).openConnection();
+        connection.setRequestMethod(method);
+        connection.setConnectTimeout(20_000);
+        connection.setReadTimeout(180_000);
+        connection.setRequestProperty("Accept", "application/json");
+        connection.setRequestProperty("api-key", key);
+        if (body != null) {
+            byte[] bytes = body.getBytes(StandardCharsets.UTF_8);
+            connection.setDoOutput(true);
+            connection.setRequestProperty("Content-Type", "application/json; charset=utf-8");
+            connection.setFixedLengthStreamingMode(bytes.length);
+            try (OutputStream output = connection.getOutputStream()) { output.write(bytes); }
+        }
+        int code = connection.getResponseCode();
+        InputStream stream = code >= 200 && code < 400 ? connection.getInputStream() : connection.getErrorStream();
+        String responseBody = stream == null ? "" : new String(readStream(stream), StandardCharsets.UTF_8);
+        connection.disconnect();
+        return new HttpResult(code, responseBody);
+    }
+
+    private byte[] readStream(InputStream input) throws IOException {
+        try (InputStream source = input; ByteArrayOutputStream output = new ByteArrayOutputStream()) {
+            byte[] buffer = new byte[8192];
+            int read;
+            while ((read = source.read(buffer)) >= 0) output.write(buffer, 0, read);
+            return output.toByteArray();
+        }
+    }
+
+    private Uri saveAudio(byte[] bytes, String format) throws Exception {
+        String extension = "mp3".equals(format) ? ".mp3" : ".wav";
+        String mime = "mp3".equals(format) ? "audio/mpeg" : "audio/wav";
+        String filename = "ShengYu-" + new SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(new Date()) + extension;
+        ContentValues values = new ContentValues();
+        values.put(MediaStore.Audio.Media.DISPLAY_NAME, filename);
+        values.put(MediaStore.Audio.Media.MIME_TYPE, mime);
+        values.put(MediaStore.Audio.Media.RELATIVE_PATH, Environment.DIRECTORY_MUSIC + "/ShengYu");
+        values.put(MediaStore.Audio.Media.IS_PENDING, 1);
+        ContentResolver resolver = getContentResolver();
+        Uri uri = resolver.insert(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, values);
+        if (uri == null) throw new IOException("无法创建手机音频文件。");
+        try {
+            try (OutputStream output = resolver.openOutputStream(uri)) {
+                if (output == null) throw new IOException("无法写入手机音频文件。");
+                output.write(bytes);
+            }
+            values.clear();
+            values.put(MediaStore.Audio.Media.IS_PENDING, 0);
+            resolver.update(uri, values, null, null);
+            return uri;
+        } catch (Exception error) {
+            resolver.delete(uri, null, null);
+            throw error;
+        }
+    }
+
+    private void showResult(Uri uri, String format, int bytes) {
+        showResultMetadata(format,bytes);
+        startPlayback(uri);
+    }
+
+    private void showResultMetadata(String format,int bytes){
+        resultTitle.setText(R.string.result_saved);
+        resultMeta.setText(String.format(Locale.getDefault(), "%s · %.2f MB", format.toUpperCase(Locale.ROOT), bytes / 1024f / 1024f));
+        playButton.setEnabled(true);
+        shareButton.setEnabled(true);
+        setStatus("生成完成，可直接播放或分享。", false);
+    }
+
+    private void togglePlayback() {
+        if (currentAudioUri == null) return;
+        if (player != null && player.isPlaying()) {
+            player.pause();
+            playButton.setText(R.string.play_audio);
+        } else if (player != null) {
+            player.start();
+            playButton.setText(R.string.pause_audio);
+        } else startPlayback(currentAudioUri);
+    }
+
+    private void startPlayback(Uri uri) {
+        stopAllPlayback();
+        playButton.setEnabled(false);
+        stopPreviewButton.setVisibility(View.VISIBLE);
+        player = new MediaPlayer();
+        try {
+            player.setDataSource(this, uri);
+            player.setOnPreparedListener(mediaPlayer -> {
+                playButton.setEnabled(true);
+                mediaPlayer.start();
+                playButton.setText(R.string.pause_audio);
+            });
+            player.setOnCompletionListener(mediaPlayer -> {
+                playButton.setText(R.string.play_audio);
+                releasePlayer();
+            });
+            player.prepareAsync();
+        } catch (IOException error) {
+            releasePlayer();
+            playButton.setEnabled(false);
+            setStatus("音频已保存，但播放器无法打开它。", true);
+        }
+    }
+
+    private void setBusy(boolean busy, String message) {
+        progressBar.setVisibility(busy ? View.VISIBLE : View.GONE);
+        setupProgressBar.setVisibility(busy ? View.VISIBLE : View.GONE);
+        generateButton.setEnabled(!busy);
+        instantPreviewButton.setEnabled(!busy||streamingActive);
+        previewVoiceButton.setEnabled(!busy&&selectedVoiceOption!=null);previewDesignButton.setEnabled(!busy&&designWarning.getVisibility()!=View.VISIBLE);previewCloneButton.setEnabled(!busy&&cloneSampleUri!=null&&consentCheck.isChecked()&&!clonePreviewTextInput.getText().toString().trim().isEmpty());saveDesignButton.setEnabled(!busy&&designWarning.getVisibility()!=View.VISIBLE);saveCloneButton.setEnabled(!busy);
+        saveTestButton.setEnabled(!busy);
+        if (message != null) setStatus(message, false);
+    }
+
+    private void setStatus(String message, boolean error) {
+        statusText.setText(message == null ? "" : message);
+        statusText.setTextColor(getColor(error ? R.color.error : R.color.muted));
+        setupStatusText.setText(message == null ? "" : message);
+        setupStatusText.setTextColor(getColor(error ? R.color.error : R.color.muted));
+    }
+
+    private String errorMessage(Exception error) {
+        if (error instanceof java.net.SocketTimeoutException) return "MiMo 请求超时，请检查网络后重试。";
+        if (error instanceof java.net.UnknownHostException) return "无法连接 MiMo，请检查手机网络。";
+        return error.getMessage() == null ? "请求 MiMo 失败，请稍后重试。" : error.getMessage();
+    }
+
+    private String friendlyError(int status) {
+        switch (status) {
+            case 400: return "请求参数不符合 MiMo 接口要求。";
+            case 401: return "MiMo API Key 无效或与 Base URL 不匹配。";
+            case 402: return "MiMo 账户余额或套餐额度不足。";
+            case 403: return "当前 API Key 无权访问该模型。";
+            case 421: return "内容被安全策略拦截，请调整文本或音频样本。";
+            case 429: return "请求过于频繁或额度已用尽，请稍后重试。";
+            case 500: case 502: case 503: case 504: return "MiMo 服务暂时异常，请稍后重试。";
+            default: return "MiMo 请求失败（" + status + "）。";
+        }
+    }
+
+    private void releasePlayer() {
+        if (player != null) {
+            player.release();
+            player = null;
+        }
+        if (stopPreviewButton != null) stopPreviewButton.setVisibility(View.GONE);
+        if (playButton != null) playButton.setText(R.string.play_audio);
+    }
+
+    private void stopAllPlayback() {
+        releasePlayer();
+        if (streamingActive || streamTrack != null || activeStreamConnection != null) {
+            streamingActive = false;
+            releaseStream();
+            if (instantPreviewButton != null) instantPreviewButton.setText(R.string.instant_preview);
+            if (generateButton != null) setBusy(false, null);
+        }
+    }
+
+    @Override
+    protected void onDestroy() {
+        streamingActive=false;releaseStream();
+        if(wavRecorder!=null&&wavRecorder.isRecording()){try{wavRecorder.stop();}catch(Exception ignored){}}
+        if(pendingProjectSave!=null){handler.removeCallbacks(pendingProjectSave);pendingProjectSave.run();}
+        releasePlayer();
+        executor.shutdownNow();
+        if (mobileStore != null) mobileStore.close();
+        super.onDestroy();
+    }
+
+    private static final class HttpResult {
+        final int code;
+        final String body;
+        HttpResult(int code, String body) { this.code = code; this.body = body; }
+    }
+
+    private static final class SecurePreferences {
+        private static final String KEYSTORE = "AndroidKeyStore";
+        private static final String ALIAS = "shengyu_mimo_api_key_v1";
+        private static final String CIPHER_TEXT = "api_key_cipher";
+        private static final String IV = "api_key_iv";
+        private final SharedPreferences preferences;
+
+        SecurePreferences(SharedPreferences preferences) { this.preferences = preferences; }
+
+        void setApiKey(String value) throws Exception {
+            Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
+            cipher.init(Cipher.ENCRYPT_MODE, getOrCreateKey());
+            byte[] encrypted = cipher.doFinal(value.getBytes(StandardCharsets.UTF_8));
+            preferences.edit()
+                .putString(CIPHER_TEXT, Base64.encodeToString(encrypted, Base64.NO_WRAP))
+                .putString(IV, Base64.encodeToString(cipher.getIV(), Base64.NO_WRAP))
+                .apply();
+        }
+
+        String getApiKey() throws Exception {
+            String encrypted = preferences.getString(CIPHER_TEXT, "");
+            String iv = preferences.getString(IV, "");
+            if (encrypted.isEmpty() || iv.isEmpty()) return "";
+            Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
+            cipher.init(Cipher.DECRYPT_MODE, getOrCreateKey(), new GCMParameterSpec(128, Base64.decode(iv, Base64.DEFAULT)));
+            return new String(cipher.doFinal(Base64.decode(encrypted, Base64.DEFAULT)), StandardCharsets.UTF_8);
+        }
+
+        void clearApiKey() {
+            preferences.edit().remove(CIPHER_TEXT).remove(IV).apply();
+        }
+
+        private SecretKey getOrCreateKey() throws Exception {
+            KeyStore keyStore = KeyStore.getInstance(KEYSTORE);
+            keyStore.load(null);
+            if (keyStore.containsAlias(ALIAS)) return ((KeyStore.SecretKeyEntry) keyStore.getEntry(ALIAS, null)).getSecretKey();
+            KeyGenerator generator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, KEYSTORE);
+            generator.init(new KeyGenParameterSpec.Builder(ALIAS, KeyProperties.PURPOSE_ENCRYPT | KeyProperties.PURPOSE_DECRYPT)
+                .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+                .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+                .build());
+            return generator.generateKey();
+        }
+    }
+}

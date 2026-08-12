@@ -3,11 +3,11 @@ import "server-only";
 import Database from "better-sqlite3";
 import { drizzle } from "drizzle-orm/better-sqlite3";
 import { mkdirSync } from "node:fs";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import * as schema from "./schema";
 import { SYSTEM_VOICES, previewTextFor } from "@/lib/voice-catalog";
 
-const dataDir = join(process.cwd(), "data");
+const dataDir = resolve(/*turbopackIgnore: true*/ process.env.SHENGYU_DATA_DIR || join(process.cwd(), "data"));
 mkdirSync(join(dataDir, "audio"), { recursive: true });
 mkdirSync(join(dataDir, "voices"), { recursive: true });
 

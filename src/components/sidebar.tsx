@@ -2,13 +2,14 @@
 
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { AudioLines, Clock3, HardDrive, Library, Sparkles } from "lucide-react";
+import { AudioLines, Clock3, HardDrive, Library, Settings2, Sparkles } from "lucide-react";
 
 const links = [
   { href: "/", label: "创作台", icon: AudioLines },
   { href: "/library", label: "音色库", icon: Library },
   { href: "/history", label: "生成历史", icon: Clock3 },
   { href: "/workspace", label: "本地工作区", icon: HardDrive },
+  { href: "/settings", label: "设置", icon: Settings2 },
 ];
 
 export function Sidebar() {

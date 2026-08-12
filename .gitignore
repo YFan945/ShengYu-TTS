@@ -1,9 +1,13 @@
 node_modules/
 .next/
+.desktop-runtime/
+dist-desktop*/
+desktop/build/icon.png
 out/
 coverage/
 .env*
 !.env.example
+app-settings.json
 data/audio/*
 data/voices/*
 data/*.db*
@@ -11,3 +15,13 @@ output/playwright/
 output/launcher/
 .playwright-cli/
 *.tsbuildinfo
+.android-sdk/
+.android-user/
+.android-downloads/
+.gradle-mobile/
+.gradle-dist/
+mobile/android/.gradle/
+mobile/android/local.properties
+mobile/android/app/build/
+mobile/android/build/
+dist-mobile/

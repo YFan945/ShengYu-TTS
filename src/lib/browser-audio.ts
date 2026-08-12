@@ -32,6 +32,45 @@ export async function normalizeAudioFile(file: File): Promise<{ file: File; dura
   }
 }
 
+let activeMedia: HTMLMediaElement | null = null;
+let activeStop: (() => void | Promise<void>) | null = null;
+
+export function handleMediaPlay(media: HTMLMediaElement) {
+  if (activeMedia && activeMedia !== media) {
+    activeMedia.pause();
+    activeMedia.currentTime = 0;
+  }
+  if (activeStop) {
+    const stop = activeStop;
+    activeStop = null;
+    void stop();
+  }
+  activeMedia = media;
+}
+
+export async function playExclusiveAudio(media: HTMLMediaElement) {
+  handleMediaPlay(media);
+  await media.play();
+}
+
+export async function claimExclusiveAudio(stop: () => void | Promise<void>) {
+  await stopActiveAudio();
+  activeStop = stop;
+}
+
+export async function stopActiveAudio() {
+  if (activeMedia) {
+    activeMedia.pause();
+    activeMedia.currentTime = 0;
+    activeMedia = null;
+  }
+  if (activeStop) {
+    const stop = activeStop;
+    activeStop = null;
+    await stop();
+  }
+}
+
 export function playPcm16Chunk(base64: string, state: { context?: AudioContext; nextTime: number }) {
   const context = state.context || new AudioContext({ sampleRate: 24000 });
   state.context = context;

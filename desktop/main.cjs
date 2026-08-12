@@ -1,0 +1,299 @@
+const { app, BrowserWindow, Menu, Tray, dialog, nativeImage, shell } = require("electron");
+const { spawn } = require("node:child_process");
+const { createServer } = require("node:net");
+const { existsSync, mkdirSync, readFileSync, writeFileSync, appendFileSync } = require("node:fs");
+const path = require("node:path");
+const http = require("node:http");
+
+function configureUserDataPath() {
+  const environmentPath = process.env.SHENGYU_USER_DATA_DIR?.trim();
+  const locationFile = path.join(path.dirname(process.execPath), "data-location.txt");
+  let configuredPath = environmentPath;
+  if (!configuredPath && existsSync(locationFile)) configuredPath = readFileSync(locationFile, "utf8").trim();
+  if (!configuredPath) configuredPath = path.join(process.env.APPDATA || app.getPath("appData"), "ShengYuVoiceStudio");
+  if (!path.isAbsolute(configuredPath)) return;
+
+  // 规范化路径并检查是否为磁盘根目录
+  const normalizedPath = path.normalize(configuredPath);
+  const pathRoot = path.parse(normalizedPath).root;
+  if (normalizedPath === pathRoot || normalizedPath === pathRoot.slice(0, -1)) {
+    // 路径是磁盘根目录（如 D:\ 或 D:），回退到默认位置
+    configuredPath = path.join(process.env.APPDATA || app.getPath("appData"), "ShengYuVoiceStudio");
+  }
+
+  try {
+    mkdirSync(configuredPath, { recursive: true });
+    app.setPath("userData", configuredPath);
+  } catch (error) {
+    // 如果创建失败，尝试使用默认位置
+    const fallbackPath = path.join(process.env.APPDATA || app.getPath("appData"), "ShengYuVoiceStudio");
+    if (configuredPath !== fallbackPath) {
+      try {
+        mkdirSync(fallbackPath, { recursive: true });
+        app.setPath("userData", fallbackPath);
+      } catch {
+        // 最后的回退：不设置自定义路径，使用 Electron 默认位置
+      }
+    }
+  }
+}
+
+configureUserDataPath();
+app.setName("ShengYu Voice Studio");
+
+let mainWindow = null;
+let serverProcess = null;
+let tray = null;
+let quitting = false;
+let closePromptOpen = false;
+
+function log(message) {
+  try {
+    const file = path.join(app.getPath("userData"), "desktop-server.log");
+    appendFileSync(file, `[${new Date().toISOString()}] ${message}\n`, "utf8");
+  } catch {
+    // 日志失败不能阻止应用启动。
+  }
+}
+
+function readDesktopSettings() {
+  try {
+    const file = path.join(app.getPath("userData"), "app-settings.json");
+    return JSON.parse(readFileSync(file, "utf8"));
+  } catch {
+    return {};
+  }
+}
+
+function saveDesktopSettings(patch) {
+  const file = path.join(app.getPath("userData"), "app-settings.json");
+  const settings = { ...readDesktopSettings(), ...patch };
+  writeFileSync(file, `${JSON.stringify(settings, null, 2)}\n`, "utf8");
+}
+
+function showMainWindow() {
+  if (!mainWindow) return;
+  if (mainWindow.isMinimized()) mainWindow.restore();
+  mainWindow.show();
+  mainWindow.focus();
+}
+
+function ensureTray() {
+  if (tray) return tray;
+  const icon = nativeImage.createFromPath(path.join(__dirname, "build", "icon.png")).resize({ width: 20, height: 20 });
+  tray = new Tray(icon);
+  tray.setToolTip("ShengYu Voice Studio");
+  tray.setContextMenu(Menu.buildFromTemplate([
+    { label: "打开声屿", click: showMainWindow },
+    { type: "separator" },
+    { label: "完全退出", click: () => { quitting = true; app.quit(); } },
+  ]));
+  tray.on("click", showMainWindow);
+  return tray;
+}
+
+async function handleWindowClose() {
+  if (!mainWindow || closePromptOpen) return;
+  const behavior = readDesktopSettings().closeBehavior || "ask";
+  if (behavior === "background") {
+    ensureTray();
+    mainWindow.hide();
+    return;
+  }
+  if (behavior === "exit") {
+    quitting = true;
+    app.quit();
+    return;
+  }
+
+  closePromptOpen = true;
+  const result = await dialog.showMessageBox(mainWindow, {
+    type: "question",
+    title: "关闭 ShengYu Voice Studio",
+    message: "关闭窗口后要如何运行？",
+    detail: "后台运行会保留系统托盘图标和本地服务；完全退出会停止当前后台活动。",
+    buttons: ["后台运行", "完全退出", "取消"],
+    defaultId: 0,
+    cancelId: 2,
+    checkboxLabel: "记住我的选择，可在设置中修改",
+  });
+  closePromptOpen = false;
+  if (result.response === 2) return;
+  const nextBehavior = result.response === 0 ? "background" : "exit";
+  if (result.checkboxChecked) saveDesktopSettings({ closeBehavior: nextBehavior });
+  if (nextBehavior === "background") {
+    ensureTray();
+    mainWindow?.hide();
+  } else {
+    quitting = true;
+    app.quit();
+  }
+}
+
+function parseEnvFile(file) {
+  if (!existsSync(file)) return;
+  for (const rawLine of readFileSync(file, "utf8").split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line || line.startsWith("#")) continue;
+    const separator = line.indexOf("=");
+    if (separator < 1) continue;
+    const key = line.slice(0, separator).trim();
+    let value = line.slice(separator + 1).trim();
+    if ((value.startsWith('"') && value.endsWith('"')) || (value.startsWith("'") && value.endsWith("'"))) value = value.slice(1, -1);
+    if (!(key in process.env)) process.env[key] = value;
+  }
+}
+
+function loadLocalConfiguration() {
+  const userConfig = path.join(app.getPath("userData"), ".env.local");
+  if (!existsSync(userConfig)) {
+    writeFileSync(userConfig, [
+      "# 声屿桌面应用本机配置",
+      "MIMO_API_KEY=",
+      "MIMO_API_BASE=https://api.xiaomimimo.com/v1",
+      "",
+    ].join("\r\n"), "utf8");
+  }
+  const executableConfig = path.join(path.dirname(process.execPath), ".env.local");
+  for (const file of [userConfig, executableConfig, path.join(process.cwd(), ".env.local"), path.join(process.cwd(), ".env")]) parseEnvFile(file);
+  return userConfig;
+}
+
+function reservePort() {
+  return new Promise((resolve, reject) => {
+    const probe = createServer();
+    probe.unref();
+    probe.once("error", reject);
+    probe.listen(0, "127.0.0.1", () => {
+      const address = probe.address();
+      if (!address || typeof address === "string") return reject(new Error("无法分配本地端口"));
+      const port = address.port;
+      probe.close(() => resolve(port));
+    });
+  });
+}
+
+function waitForServer(url, timeoutMs = 30000) {
+  const started = Date.now();
+  return new Promise((resolve, reject) => {
+    const check = () => {
+      const request = http.get(url, (response) => {
+        response.resume();
+        if (response.statusCode && response.statusCode < 500) return resolve();
+        retry();
+      });
+      request.setTimeout(1500, () => request.destroy());
+      request.on("error", retry);
+    };
+    const retry = () => {
+      if (Date.now() - started >= timeoutMs) return reject(new Error("本地服务启动超时"));
+      setTimeout(check, 250);
+    };
+    check();
+  });
+}
+
+async function startLocalServer() {
+  const port = await reservePort();
+  const runtimeRoot = app.isPackaged ? process.resourcesPath : path.join(process.cwd(), ".desktop-runtime");
+  const nodeExecutable = path.join(runtimeRoot, "runtime", "node.exe");
+  const serverEntry = path.join(runtimeRoot, "server", "server.js");
+  if (!existsSync(nodeExecutable) || !existsSync(serverEntry)) throw new Error("桌面运行文件不完整，请重新安装声屿");
+
+  const dataRoot = path.join(app.getPath("userData"), "data");
+  mkdirSync(dataRoot, { recursive: true });
+  const env = {
+    ...process.env,
+    NODE_ENV: "production",
+    PORT: String(port),
+    HOSTNAME: "127.0.0.1",
+    SHENGYU_DATA_DIR: dataRoot,
+    SHENGYU_USER_DATA_DIR: app.getPath("userData"),
+    NODE_PATH: [path.join(runtimeRoot, "server", "server_modules"), process.env.NODE_PATH].filter(Boolean).join(path.delimiter),
+  };
+  serverProcess = spawn(nodeExecutable, [serverEntry], {
+    cwd: path.dirname(serverEntry),
+    env,
+    windowsHide: true,
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  serverProcess.stdout.on("data", (chunk) => log(chunk.toString().trimEnd()));
+  serverProcess.stderr.on("data", (chunk) => log(`ERROR ${chunk.toString().trimEnd()}`));
+  serverProcess.once("exit", (code) => {
+    log(`本地服务已退出，代码 ${code}`);
+    serverProcess = null;
+    if (!quitting && mainWindow) mainWindow.webContents.send("server-exited");
+  });
+  const url = `http://127.0.0.1:${port}`;
+  await waitForServer(url);
+  return url;
+}
+
+function stopLocalServer() {
+  if (!serverProcess) return;
+  serverProcess.kill();
+  serverProcess = null;
+}
+
+async function createWindow() {
+  const configFile = loadLocalConfiguration();
+  const url = await startLocalServer();
+  Menu.setApplicationMenu(null);
+  mainWindow = new BrowserWindow({
+    width: 1440,
+    height: 920,
+    minWidth: 390,
+    minHeight: 680,
+    show: false,
+    backgroundColor: "#F6F7FB",
+    title: "ShengYu Voice Studio",
+    icon: path.join(__dirname, "build", "icon.png"),
+    webPreferences: {
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+    },
+  });
+  mainWindow.webContents.setWindowOpenHandler(({ url: target }) => {
+    if (/^https?:/i.test(target)) void shell.openExternal(target);
+    return { action: "deny" };
+  });
+  mainWindow.once("ready-to-show", () => mainWindow?.show());
+  mainWindow.on("close", (event) => {
+    if (quitting) return;
+    event.preventDefault();
+    void handleWindowClose();
+  });
+  mainWindow.on("closed", () => { mainWindow = null; });
+  await mainWindow.loadURL(url);
+  if (!process.env.MIMO_API_KEY) {
+    const result = await dialog.showMessageBox(mainWindow, {
+      type: "info",
+      title: "配置 MiMo API Key",
+      message: "声屿已经可以使用，但生成真实音频前需要配置 MiMo API Key。",
+      detail: "建议直接在应用设置中填写，保存后立即生效；也可以手动编辑本机配置文件。",
+      buttons: ["前往设置", "打开配置文件位置", "稍后配置"],
+      defaultId: 0,
+      cancelId: 2,
+    });
+    if (result.response === 0) await mainWindow.loadURL(`${url}/settings`);
+    if (result.response === 1) shell.showItemInFolder(configFile);
+  }
+}
+
+const hasLock = app.requestSingleInstanceLock();
+if (!hasLock) app.quit();
+else {
+  app.on("second-instance", () => {
+    showMainWindow();
+  });
+  app.whenReady().then(createWindow).catch((error) => {
+    log(error instanceof Error ? error.stack || error.message : String(error));
+    dialog.showErrorBox("声屿无法启动", error instanceof Error ? error.message : "桌面应用启动失败");
+    app.quit();
+  });
+}
+
+app.on("activate", showMainWindow);
+app.on("before-quit", () => { quitting = true; stopLocalServer(); tray?.destroy(); tray = null; });
+app.on("window-all-closed", () => { if (quitting) app.quit(); });

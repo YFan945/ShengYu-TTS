@@ -1,0 +1,35 @@
+appId: com.shengyu.voice-studio
+productName: ShengYu Voice Studio
+executableName: ShengYuVoiceStudio
+copyright: Copyright © 2026
+electronDist: node_modules/electron/dist
+directories:
+  app: desktop
+  output: dist-desktop
+files:
+  - main.cjs
+  - package.json
+  - build/icon.png
+extraResources:
+  - from: .desktop-runtime/server
+    to: server
+  - from: .desktop-runtime/runtime
+    to: runtime
+win:
+  icon: desktop/build/icon.png
+  target:
+    - target: nsis
+      arch: [x64]
+    - target: portable
+      arch: [x64]
+nsis:
+  artifactName: ShengYu-Setup-${version}.${ext}
+  oneClick: false
+  allowToChangeInstallationDirectory: true
+  include: desktop/installer.nsh
+  createDesktopShortcut: false
+  createStartMenuShortcut: true
+  shortcutName: ShengYu Voice Studio
+  deleteAppDataOnUninstall: false
+portable:
+  artifactName: ShengYu-Portable-${version}.${ext}

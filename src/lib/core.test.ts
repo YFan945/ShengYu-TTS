@@ -8,6 +8,7 @@ import type { GenerationRequest } from "@/lib/types";
 import { SYSTEM_VOICES } from "@/lib/voice-catalog";
 import { isSafeBackupPath, trashPurgeAt, TRASH_RETENTION_MS } from "@/lib/workspace-rules";
 import { cloneVoiceSignature, normalizeVoiceText } from "@/lib/voice-dedup";
+import { isTrustedSameOriginRequest } from "@/lib/request-security";
 
 describe("MiMo 请求映射", () => {
   it("将预置音色的导演指令放在 user、正文放在 assistant", () => {
@@ -44,6 +45,19 @@ describe("音频与文件安全", () => {
 
   it("阻止数据目录穿越", () => {
     expect(() => resolveDataPath("../secret.txt")).toThrow("超出数据目录");
+  });
+
+  it("允许桌面应用的本机同源请求并拒绝外部来源", () => {
+    const desktopRequest = new Request("http://localhost:3000/api/workspace/open", {
+      method: "POST",
+      headers: { origin: "http://127.0.0.1:3000", host: "localhost:3000" },
+    });
+    const externalRequest = new Request("http://localhost:3000/api/workspace/open", {
+      method: "POST",
+      headers: { origin: "https://example.com", host: "localhost:3000" },
+    });
+    expect(isTrustedSameOriginRequest(desktopRequest)).toBe(true);
+    expect(isTrustedSameOriginRequest(externalRequest)).toBe(false);
   });
 });
 

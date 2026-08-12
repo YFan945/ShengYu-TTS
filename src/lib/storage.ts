@@ -3,7 +3,7 @@ import "server-only";
 import { mkdir, readFile, unlink, writeFile } from "node:fs/promises";
 import { dirname, extname, join, relative, resolve, sep } from "node:path";
 
-export const DATA_ROOT = resolve(process.cwd(), "data");
+export const DATA_ROOT = resolve(/*turbopackIgnore: true*/ process.env.SHENGYU_DATA_DIR || join(process.cwd(), "data"));
 const AUDIO_ROOT = join(DATA_ROOT, "audio");
 const VOICE_ROOT = join(DATA_ROOT, "voices");
 const PREVIEW_ROOT = join(DATA_ROOT, "previews");
@@ -47,7 +47,7 @@ export function wavDurationMs(bytes: Buffer): number | null {
 }
 
 export async function readDataFile(relativePath: string): Promise<Buffer> {
-  return readFile(resolveDataPath(relativePath));
+  return readFile(/*turbopackIgnore: true*/ resolveDataPath(relativePath));
 }
 
 export async function deleteDataFile(relativePath: string | null): Promise<void> {

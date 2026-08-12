@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+    <item><shape android:shape="rectangle"><solid android:color="@color/iris_soft" /><corners android:radius="12dp" /></shape></item>
+    <item android:left="9dp" android:top="9dp" android:right="9dp" android:bottom="9dp">
+        <vector android:width="22dp" android:height="22dp" android:viewportWidth="24" android:viewportHeight="24">
+            <path android:fillColor="@android:color/transparent" android:pathData="M15.5,7.5a4,4 0,1 1,-1.17 2.83L7,17.66V21H3.5v-3.5H7v-3.16l5.33,-5.33A4,4 0,0 1,15.5 7.5z" android:strokeColor="@color/iris" android:strokeLineCap="round" android:strokeLineJoin="round" android:strokeWidth="1.8" />
+        </vector>
+    </item>
+</layer-list>

@@ -6,5 +6,16 @@ export default defineConfig([
   ...nextVitals,
   ...nextTs,
   { rules: { "react-hooks/set-state-in-effect": "off" } },
-  globalIgnores([".next/**", "data/**", "output/**", "drizzle/**"]),
+  {
+    files: ["desktop/**/*.cjs"],
+    rules: { "@typescript-eslint/no-require-imports": "off" },
+  },
+  globalIgnores([
+    ".next/**",
+    ".desktop-runtime/**",
+    "dist-desktop*/**",
+    "data/**",
+    "output/**",
+    "drizzle/**",
+  ]),
 ]);

@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import { LoaderCircle, Play, RotateCcw, X } from "lucide-react";
+import { playExclusiveAudio } from "@/lib/browser-audio";
 
 export function InlineAudioPreview({ request, disabled = false, label = "即时试听" }: { request: () => Promise<Response>; disabled?: boolean; label?: string }) {
   const [url, setUrl] = useState<string | null>(null);
@@ -14,7 +15,7 @@ export function InlineAudioPreview({ request, disabled = false, label = "即时�
 
   async function preview() {
     setError("");
-    if (url) { await audio.current?.play(); return; }
+    if (url && audio.current) { await playExclusiveAudio(audio.current); return; }
     setBusy(true);
     try {
       const response = await request();
@@ -24,7 +25,7 @@ export function InlineAudioPreview({ request, disabled = false, label = "即时�
       }
       const next = URL.createObjectURL(await response.blob());
       setUrl(next);
-      setTimeout(() => void audio.current?.play(), 20);
+      setTimeout(() => { if (audio.current) void playExclusiveAudio(audio.current); }, 20);
     } catch (reason) { setError(reason instanceof Error ? reason.message : "试听生成失败"); }
     finally { setBusy(false); }
   }

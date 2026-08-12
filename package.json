@@ -1,6 +1,6 @@
 {
   "name": "mimo-voice-studio",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "scripts": {
     "dev": "next dev",
@@ -10,7 +10,14 @@
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "test:watch": "vitest",
-    "db:generate": "drizzle-kit generate"
+    "db:generate": "drizzle-kit generate",
+    "desktop:prepare": "node desktop/prepare.mjs",
+    "desktop:dev": "npm run build && npm run desktop:prepare && electron desktop/main.cjs",
+    "desktop:pack": "npm run build && npm run desktop:prepare && electron-builder --config electron-builder.yml --win --dir",
+    "desktop:dist": "npm run build && npm run desktop:prepare && electron-builder --config electron-builder.yml --win nsis portable",
+    "mobile:android:setup": "powershell -ExecutionPolicy Bypass -File mobile/android/setup-sdk.ps1 -AcceptLicenses",
+    "mobile:android:build": "powershell -ExecutionPolicy Bypass -File mobile/android/build-apk.ps1",
+    "mobile:android:parity": "powershell -ExecutionPolicy Bypass -File mobile/android/parity-check.ps1"
   },
   "dependencies": {
     "@fontsource-variable/manrope": "latest",
@@ -31,6 +38,8 @@
     "@types/react": "latest",
     "@types/react-dom": "latest",
     "drizzle-kit": "latest",
+    "electron": "^37.2.6",
+    "electron-builder": "^26.0.12",
     "eslint": "latest",
     "eslint-config-next": "latest",
     "typescript": "latest",

@@ -1,6 +1,7 @@
 "use client";
 import { useEffect, useRef, useState } from "react";
 import { LoaderCircle, Play, RotateCcw, X } from "lucide-react";
+import { playExclusiveAudio } from "@/lib/browser-audio";
 
 export function VoicePreviewButton({ voiceId, initialUrl, compact = false }: { voiceId: string; initialUrl: string | null; compact?: boolean }) {
   const [url, setUrl] = useState(initialUrl); const [busy, setBusy] = useState(false); const [playing, setPlaying] = useState(false); const [error, setError] = useState(""); const audio = useRef<HTMLAudioElement>(null);
@@ -11,11 +12,11 @@ export function VoicePreviewButton({ voiceId, initialUrl, compact = false }: { v
   }, [voiceId, initialUrl]);
   async function play() {
     setError("");
-    if (url) { await audio.current?.play(); setPlaying(true); return; }
+    if (url && audio.current) { await playExclusiveAudio(audio.current); return; }
     setBusy(true);
     const response = await fetch(`/api/voices/${voiceId}/preview`, { method: "POST" }); const body = await response.json().catch(() => ({}));
     if (!response.ok) setError(body.error || "试听生成失败");
-    else { setUrl(`${body.audioUrl}?t=${Date.now()}`); setTimeout(() => { void audio.current?.play(); setPlaying(true); }, 30); }
+    else { setUrl(`${body.audioUrl}?t=${Date.now()}`); setTimeout(() => { if (audio.current) void playExclusiveAudio(audio.current); }, 30); }
     setBusy(false);
   }
   function stop() { audio.current?.pause(); if (audio.current) audio.current.currentTime = 0; setPlaying(false); }

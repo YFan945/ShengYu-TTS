@@ -1,0 +1,8 @@
+{
+  "name": "shengyu-voice-studio",
+  "version": "0.2.0",
+  "private": true,
+  "description": "ShengYu MiMo Voice Studio desktop application",
+  "author": "ShengYu",
+  "main": "main.cjs"
+}
