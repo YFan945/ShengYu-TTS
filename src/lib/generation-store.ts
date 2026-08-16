@@ -72,12 +72,16 @@ export async function getGeneration(id: string) {
   return rows[0] || null;
 }
 
-export async function listGenerations(filters: { mode?: string; status?: string; projectId?: string; from?: number; to?: number; query?: string; trash?: boolean }) {
+export async function listGenerations(filters: { mode?: string; status?: string; projectId?: string; origin?: string; from?: number; to?: number; query?: string; trash?: boolean; limit?: number; offset?: number }) {
   const conditions = [];
   conditions.push(filters.trash ? isNotNull(generations.deletedAt) : isNull(generations.deletedAt));
   if (filters.mode) conditions.push(eq(generations.mode, filters.mode));
   if (filters.status) conditions.push(eq(generations.status, filters.status));
   if (filters.projectId) conditions.push(eq(generations.projectId, filters.projectId));
+  if (filters.origin) {
+    // 与历史页旧版客户端过滤规则一致：无快照时按模式推断来源。
+    conditions.push(sql`(CASE WHEN ${generations.voiceSnapshotJson} IS NULL THEN (CASE WHEN ${generations.mode} = 'preset' THEN 'official' ELSE 'user' END) ELSE json_extract(${generations.voiceSnapshotJson}, '$.origin') END) = ${filters.origin}`);
+  }
   if (filters.from) conditions.push(gte(generations.createdAt, filters.from));
   if (filters.to) conditions.push(lte(generations.createdAt, filters.to));
   if (filters.query) {
@@ -85,8 +89,12 @@ export async function listGenerations(filters: { mode?: string; status?: string;
     const pattern = `%${filters.query.replace(/[\\%_]/g, (ch) => `\\${ch}`)}%`;
     conditions.push(sql`${generations.inputJson} LIKE ${pattern} ESCAPE ${"\\"}`);
   }
-  return db.select().from(generations)
-    .where(conditions.length ? and(...conditions) : undefined)
+  const where = conditions.length ? and(...conditions) : undefined;
+  const rows = await db.select().from(generations)
+    .where(where)
     .orderBy(desc(generations.createdAt))
-    .limit(100);
+    .limit(filters.limit ?? 100)
+    .offset(filters.offset ?? 0);
+  const [countRow] = await db.select({ total: sql<number>`count(*)` }).from(generations).where(where);
+  return { rows, total: Number(countRow?.total || 0) };
 }

@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
 import { BadgeCheck, Heart, Library, Pencil, Save, Search, Trash2, X } from "lucide-react";
+import { ConfirmDialog } from "@/components/confirm-dialog";
 import { LoadingState } from "@/components/loading-state";
 import { VoicePreviewButton } from "@/components/voice-preview-button";
 import { SampleAudioButton } from "@/components/sample-audio-button";
@@ -30,21 +31,38 @@ export function LibraryClient() {
   const [editing, setEditing] = useState<VoiceAssetDto | null>(null);
   const [editName, setEditName] = useState("");
   const [editDescription, setEditDescription] = useState("");
+  const [removing, setRemoving] = useState<VoiceAssetDto | null>(null);
+  const [removeNeedsForce, setRemoveNeedsForce] = useState(false);
 
   const load = useCallback(async () => {
     setLoading(true);
-    const response = await fetch("/api/voices");
-    if (response.ok) setItems(await response.json());
-    else setMessage("音色库加载失败，请稍后重试");
-    setLoading(false);
+    try {
+      const response = await fetch("/api/voices");
+      if (response.ok) setItems(await response.json());
+      else setMessage("音色库加载失败，请稍后重试");
+    } catch { setMessage("音色库加载失败，请稍后重试"); }
+    finally { setLoading(false); }
   }, []);
 
   useEffect(() => { void load(); }, [load]);
 
-  async function remove(item: VoiceAssetDto, force = false) {
-    if (item.protected || !confirm(`删除音色“${item.name}”及其本地样本？`)) return;
-    const response = await fetch(`/api/voices/${item.id}${force ? "?force=true" : ""}`, { method: "DELETE" });
-    if (response.status === 409) return remove(item, true);
+  useEffect(() => {
+    if (!editing) return;
+    const onKeyDown = (event: KeyboardEvent) => { if (event.key === "Escape") setEditing(null); };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [editing]);
+
+  async function confirmRemove() {
+    const item = removing;
+    setRemoving(null); setRemoveNeedsForce(false);
+    if (!item) return;
+    const response = await fetch(`/api/voices/${item.id}${removeNeedsForce ? "?force=true" : ""}`, { method: "DELETE" });
+    if (response.status === 409) {
+      // 音色仍有关联作品：重新弹出对话框，说明强制删除的后果。
+      setRemoving(item); setRemoveNeedsForce(true);
+      return;
+    }
     const body = await response.json().catch(() => ({}));
     setMessage(response.ok ? "音色已删除" : body.error || "删除失败");
     await load();
@@ -105,13 +123,14 @@ export function LibraryClient() {
               <p>{item.description}</p>
               <div className="record-tags">{item.tags.slice(0, 3).map((tag) => <em key={tag}>{tag}</em>)}</div>
               <div className="asset-meta">{item.kind === "clone" && <span><BadgeCheck size={14} />授权已确认</span>}<time>{item.language === "en" ? "English" : "中文"}</time></div>
-              <div className="library-actions"><VoicePreviewButton voiceId={item.id} initialUrl={item.previewAudioUrl} compact />{item.kind === "clone" && item.sampleAudioUrl && <SampleAudioButton url={item.sampleAudioUrl} compact />}<Link href={`/?panel=synthesis&voiceId=${encodeURIComponent(item.id)}`}>用于创作</Link>{!item.protected && <button onClick={() => beginEdit(item)} aria-label={`修改 ${item.name}`} title="修改名称和备注"><Pencil size={16} /></button>}{!item.protected && <button onClick={() => remove(item)} aria-label={`删除 ${item.name}`}><Trash2 size={16} /></button>}</div>
+              <div className="library-actions"><VoicePreviewButton voiceId={item.id} initialUrl={item.previewAudioUrl} compact />{item.kind === "clone" && item.sampleAudioUrl && <SampleAudioButton url={item.sampleAudioUrl} compact />}<Link href={`/?panel=synthesis&voiceId=${encodeURIComponent(item.id)}`}>用于创作</Link>{!item.protected && <button onClick={() => beginEdit(item)} aria-label={`修改 ${item.name}`} title="修改名称和备注"><Pencil size={16} /></button>}{!item.protected && <button onClick={() => { setRemoveNeedsForce(false); setRemoving(item); }} aria-label={`删除 ${item.name}`}><Trash2 size={16} /></button>}</div>
             </article>
           ))}
         </div>
       )}
-      {!loading && !visible.length && <div className="page-empty"><Library size={28} /><strong>没有找到匹配的音色</strong><span>调整分类或搜索词，也可以去创作台设计新声音。</span></div>}
-      {editing && <div className="detail-backdrop" onMouseDown={() => setEditing(null)}><aside className="voice-edit-dialog" onMouseDown={(event) => event.stopPropagation()} aria-label="修改音色信息"><button className="drawer-close" onClick={() => setEditing(null)} aria-label="关闭"><X /></button><span className="eyebrow">音色库管理</span><h2>修改名称与备注</h2><label>音色名称<input value={editName} maxLength={80} onChange={(event) => setEditName(event.target.value)} /></label><label>使用备注<textarea value={editDescription} maxLength={800} onChange={(event) => setEditDescription(event.target.value)} placeholder="记录适合的场景、情绪或用途" /></label><button className="button primary" disabled={!editName.trim()} onClick={saveEdit}><Save size={16} />保存修改</button></aside></div>}
+      {!loading && !visible.length && <div className="page-empty"><Library size={28} /><strong>没有找到匹配的音色</strong><span>调整分类或搜索词，也可以去创作台设计新声音。</span><Link className="button primary" href="/?panel=design">去设计音色</Link></div>}
+      {editing && <div className="detail-backdrop" onMouseDown={() => setEditing(null)}><aside className="voice-edit-dialog" role="dialog" aria-modal="true" aria-label="修改音色信息" onMouseDown={(event) => event.stopPropagation()}><button className="drawer-close" onClick={() => setEditing(null)} aria-label="关闭编辑"><X /></button><span className="eyebrow">音色库管理</span><h2>修改名称与备注</h2><label>音色名称<input value={editName} maxLength={80} onChange={(event) => setEditName(event.target.value)} /></label><label>使用备注<textarea value={editDescription} maxLength={800} onChange={(event) => setEditDescription(event.target.value)} placeholder="记录适合的场景、情绪或用途" /></label><button className="button primary" disabled={!editName.trim()} onClick={saveEdit}><Save size={16} />保存修改</button></aside></div>}
+      <ConfirmDialog open={removing !== null} danger title={`删除音色“${removing?.name || ""}”及其本地样本？`} description={removeNeedsForce ? "该音色仍有关联作品。强制删除后历史记录会保留，但本地样本文件将被移除，此操作不可撤销。" : "删除后不可恢复，历史记录中的音色快照会保留。"} confirmText={removeNeedsForce ? "强制删除" : "删除"} onConfirm={confirmRemove} onCancel={() => { setRemoving(null); setRemoveNeedsForce(false); }} />
     </div>
   );
 }

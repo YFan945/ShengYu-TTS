@@ -13,6 +13,7 @@ import {
   Waves,
 } from "lucide-react";
 import { LoadingState } from "@/components/loading-state";
+import { ConfirmDialog } from "@/components/confirm-dialog";
 
 type Stats = {
   dataRoot: string;
@@ -33,6 +34,8 @@ export function WorkspaceClient() {
   const [message, setMessage] = useState("");
   const [busy, setBusy] = useState(false);
   const file = useRef<HTMLInputElement>(null);
+  const [pendingCleanup, setPendingCleanup] = useState<"trash" | "previews" | null>(null);
+  const [pendingRestore, setPendingRestore] = useState<File | null>(null);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -55,46 +58,41 @@ export function WorkspaceClient() {
     setMessage(response.ok ? "已打开本地数据目录" : body.error);
   }
 
-  async function cleanup(action: "expired" | "trash" | "previews" | "failed") {
-    if (
-      (action === "trash" || action === "previews") &&
-      !confirm(
-        action === "trash"
-          ? `永久删除回收站中的 ${stats?.counts.trash || 0} 条记录？`
-          : "删除全部固定试听缓存？下次试听需重新生成。",
-      )
-    )
-      return;
+  async function cleanup(action: "expired" | "trash" | "previews" | "failed", confirmed = false) {
+    if (!confirmed && (action === "trash" || action === "previews")) { setPendingCleanup(action); return; }
 
     setBusy(true);
-    const response = await fetch("/api/workspace/cleanup", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ action }),
-    });
-    const body = await response.json();
-    setMessage(
-      response.ok
-        ? `清理完成${typeof body.count === "number" ? `，处理 ${body.count} 项` : ""}`
-        : body.error,
-    );
-    setBusy(false);
+    try {
+      const response = await fetch("/api/workspace/cleanup", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action }),
+      });
+      const body = await response.json();
+      setMessage(
+        response.ok
+          ? `清理完成${typeof body.count === "number" ? `，处理 ${body.count} 项` : ""}`
+          : body.error,
+      );
+    } catch { setMessage("清理请求失败，请稍后重试。"); }
+    finally { setBusy(false); }
     await load();
   }
 
   async function restore(selected: File) {
-    if (!confirm("将以合并方式恢复备份，现有数据不会被覆盖。继续？")) return;
     setBusy(true);
-    const form = new FormData();
-    form.set("file", selected);
-    const response = await fetch("/api/workspace/restore", { method: "POST", body: form });
-    const body = await response.json();
-    setMessage(
-      response.ok
-        ? `备份已合并恢复：${body.restored.projects} 个项目、${body.restored.voices} 个音色、${body.restored.generations} 条记录`
-        : body.error,
-    );
-    setBusy(false);
+    try {
+      const form = new FormData();
+      form.set("file", selected);
+      const response = await fetch("/api/workspace/restore", { method: "POST", body: form });
+      const body = await response.json();
+      setMessage(
+        response.ok
+          ? `备份已合并恢复：${body.restored.projects} 个项目、${body.restored.voices} 个音色、${body.restored.generations} 条记录`
+          : body.error,
+      );
+    } catch { setMessage("恢复请求失败，请稍后重试。"); }
+    finally { setBusy(false); }
     await load();
   }
 
@@ -166,7 +164,7 @@ export function WorkspaceClient() {
               hidden
               type="file"
               accept=".zip,application/zip"
-              onChange={(event) => event.target.files?.[0] && restore(event.target.files[0])}
+              onChange={(event) => { const selected = event.target.files?.[0]; event.target.value = ""; if (selected) setPendingRestore(selected); }}
             />
           </div>
         </section>
@@ -194,6 +192,24 @@ export function WorkspaceClient() {
           {message}
         </p>
       )}
+
+      <ConfirmDialog
+        open={pendingCleanup !== null}
+        danger={pendingCleanup === "trash"}
+        title={pendingCleanup === "trash" ? `永久删除回收站中的 ${stats?.counts.trash || 0} 条记录？` : "删除全部固定试听缓存？"}
+        description={pendingCleanup === "trash" ? "回收站内容将被永久删除，无法恢复。" : "删除后下次试听需要重新生成，耗时并消耗额度。"}
+        confirmText={pendingCleanup === "trash" ? "永久删除" : "删除缓存"}
+        onConfirm={() => { const action = pendingCleanup; setPendingCleanup(null); if (action) void cleanup(action, true); }}
+        onCancel={() => setPendingCleanup(null)}
+      />
+      <ConfirmDialog
+        open={pendingRestore !== null}
+        title="以合并方式恢复备份？"
+        description="备份中的项目、音色与历史会合并进当前数据，现有内容不会被覆盖。"
+        confirmText="开始恢复"
+        onConfirm={() => { const selected = pendingRestore; setPendingRestore(null); if (selected) void restore(selected); }}
+        onCancel={() => setPendingRestore(null)}
+      />
     </div>
   );
 }

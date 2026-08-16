@@ -14,16 +14,21 @@ export const dynamic = "force-dynamic";
 export async function GET(request: Request) {
   await purgeExpired();
   const params = new URL(request.url).searchParams;
-  const rows = await listGenerations({
+  const limit = Math.min(Math.max(Number(params.get("limit")) || 50, 1), 100);
+  const offset = Math.max(Number(params.get("offset")) || 0, 0);
+  const { rows, total } = await listGenerations({
     mode: params.get("mode") || undefined,
     status: params.get("status") || undefined,
     projectId: params.get("projectId") || undefined,
+    origin: params.get("origin") || undefined,
     from: params.get("from") ? Number(params.get("from")) : undefined,
     to: params.get("to") ? Number(params.get("to")) : undefined,
     query: params.get("query") || undefined,
     trash: params.get("trash") === "true",
+    limit,
+    offset,
   });
-  return NextResponse.json(rows.map(toGenerationDto));
+  return NextResponse.json({ items: rows.map(toGenerationDto), total, limit, offset });
 }
 
 export async function POST(request: Request) {
