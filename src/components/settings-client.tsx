@@ -1,19 +1,25 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { Check, KeyRound, MonitorCog, MoonStar, Palette, RotateCcw, Save, Type, X } from "lucide-react";
+import { Check, KeyRound, Monitor, MonitorCog, MoonStar, Palette, RotateCcw, Save, Sun, Type, X } from "lucide-react";
 
 type CloseBehavior = "ask" | "exit" | "background";
 type FontSize = "small" | "standard" | "large" | "extra-large";
 type Theme = "iris" | "ocean" | "forest" | "amber";
-type Settings = { closeBehavior: CloseBehavior; fontSize: FontSize; theme: Theme };
+type Appearance = "auto" | "light" | "dark";
+type Settings = { closeBehavior: CloseBehavior; fontSize: FontSize; theme: Theme; appearance: Appearance };
 type Payload = { settings: Settings; connection: { apiKeyConfigured: boolean; apiBase: string } };
 
-const defaults: Settings = { closeBehavior: "ask", fontSize: "standard", theme: "iris" };
+const defaults: Settings = { closeBehavior: "ask", fontSize: "standard", theme: "iris", appearance: "auto" };
 const closeOptions: Array<{ value: CloseBehavior; title: string; note: string }> = [
   { value: "ask", title: "每次询问", note: "关闭窗口时再选择完全退出或后台运行" },
   { value: "exit", title: "完全退出", note: "停止本地服务和正在进行的后台活动" },
   { value: "background", title: "后台运行", note: "隐藏到系统托盘，任务和本地服务继续工作" },
+];
+const appearanceOptions: Array<{ value: Appearance; title: string; note: string; icon: typeof Sun }> = [
+  { value: "auto", title: "跟随系统", note: "随系统深浅色自动切换", icon: Monitor },
+  { value: "light", title: "浅色", note: "始终使用浅色界面", icon: Sun },
+  { value: "dark", title: "深色", note: "始终使用深色界面", icon: MoonStar },
 ];
 const fontOptions: Array<{ value: FontSize; title: string; sample: string }> = [
   { value: "small", title: "紧凑", sample: "14" },
@@ -93,7 +99,7 @@ export function SettingsClient() {
   }
 
   function resetVisuals() {
-    change({ theme: "iris", fontSize: "standard" });
+    change({ theme: "iris", fontSize: "standard", appearance: "auto" });
   }
 
   return (
@@ -137,6 +143,15 @@ export function SettingsClient() {
               <div><h2>外观</h2><p>选项会即时预览，保存后应用到所有页面。</p></div>
             </div>
             <div className="visual-controls">
+              <div className="setting-control-group">
+                <div className="setting-subhead"><MoonStar size={16} /><strong>界面配色</strong><small>当前 {appearanceOptions.find((option) => option.value === settings.appearance)?.title}</small></div>
+                <div className="appearance-choice-grid">
+                  {appearanceOptions.map((option) => {
+                    const active = settings.appearance === option.value;
+                    return <button type="button" key={option.value} className={active ? "appearance-choice active" : "appearance-choice"} aria-pressed={active} onClick={() => change({ appearance: option.value })}><option.icon size={16} /><span><strong>{option.title}</strong><small>{option.note}</small></span>{active && <Check size={15} className="choice-check" />}</button>;
+                  })}
+                </div>
+              </div>
               <div className="setting-control-group">
                 <div className="setting-subhead"><Type size={16} /><strong>界面字号</strong><small>当前 {fontOptions.find((option) => option.value === settings.fontSize)?.title}</small></div>
                 <div className="font-choice-grid">

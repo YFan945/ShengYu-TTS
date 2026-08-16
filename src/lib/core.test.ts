@@ -4,11 +4,13 @@ import { once } from "node:events";
 import { detectAudioKind, validateCloneSample } from "@/lib/audio-validation";
 import { pcm16ToWav, resolveDataPath, wavDurationMs } from "@/lib/storage";
 import { buildMimoPayload, generateSpeech, readAudioStream } from "@/lib/mimo";
-import type { GenerationRequest } from "@/lib/types";
+import { parseGenerationInput, FALLBACK_INPUT } from "@/lib/generation-input";
+import { bulkActionSchema, cleanupActionSchema, type GenerationRequest } from "@/lib/types";
 import { SYSTEM_VOICES } from "@/lib/voice-catalog";
 import { isSafeBackupPath, trashPurgeAt, TRASH_RETENTION_MS } from "@/lib/workspace-rules";
 import { cloneVoiceSignature, normalizeVoiceText } from "@/lib/voice-dedup";
 import { isTrustedSameOriginRequest } from "@/lib/request-security";
+import { Semaphore } from "@/lib/queue";
 
 describe("MiMo 请求映射", () => {
   it("将预置音色的导演指令放在 user、正文放在 assistant", () => {
@@ -113,5 +115,53 @@ describe("MiMo 响应集成", () => {
     const response = new Response(`data: ${JSON.stringify({ choices: [{ delta: { audio: { data: encoded } } }] })}\n\ndata: [DONE]\n\n`, { headers: { "Content-Type": "text/event-stream" } });
     const chunks: string[] = []; for await (const chunk of readAudioStream(response)) chunks.push(chunk);
     expect(chunks).toEqual([encoded]);
+  });
+
+  it("流结束时解析没有换行符的最后一个音频块", async () => {
+    const first = Buffer.from("aa").toString("base64");
+    const last = Buffer.from("bb").toString("base64");
+    const line = (data: string) => `data: ${JSON.stringify({ choices: [{ delta: { audio: { data } } }] })}`;
+    // 最后一段没有尾部换行，旧实现会整行丢弃。
+    const response = new Response(`${line(first)}\n${line(last)}`, { headers: { "Content-Type": "text/event-stream" } });
+    const chunks: string[] = []; for await (const chunk of readAudioStream(response)) chunks.push(chunk);
+    expect(chunks).toEqual([first, last]);
+  });
+});
+
+describe("请求校验与坏数据防御", () => {
+  it("批量操作 schema 拒绝空列表、非法动作和畸形输入", () => {
+    expect(bulkActionSchema.safeParse({ ids: ["a"], action: "trash" }).success).toBe(true);
+    expect(bulkActionSchema.safeParse({ ids: [], action: "purge" }).success).toBe(false);
+    expect(bulkActionSchema.safeParse({ ids: ["a"], action: "explode" }).success).toBe(false);
+    expect(bulkActionSchema.safeParse(null).success).toBe(false);
+    expect(bulkActionSchema.safeParse({ ids: Array.from({ length: 101 }, (_, i) => String(i)), action: "trash" }).success).toBe(false);
+  });
+
+  it("清理操作 schema 只接受已知动作", () => {
+    expect(cleanupActionSchema.safeParse({ action: "previews" }).success).toBe(true);
+    expect(cleanupActionSchema.safeParse({ action: "everything" }).success).toBe(false);
+    expect(cleanupActionSchema.safeParse(undefined).success).toBe(false);
+  });
+
+  it("损坏的历史 input_json 会降级为占位请求而不是抛错", () => {
+    expect(parseGenerationInput(null)).toEqual(FALLBACK_INPUT);
+    expect(parseGenerationInput("not json")).toEqual(FALLBACK_INPUT);
+    expect(parseGenerationInput(JSON.stringify({ mode: "unknown" }))).toEqual(FALLBACK_INPUT);
+    const valid = JSON.stringify({ mode: "preset", text: "你好", voice: "冰糖", direction: "", format: "wav" });
+    expect(parseGenerationInput(valid)).toMatchObject({ mode: "preset", text: "你好" });
+  });
+});
+
+describe("生成队列", () => {
+  it("超出并发上限且等待超时会抛出错误并唤醒后续等待者", async () => {
+    const queue = new Semaphore(1);
+    const release = await queue.acquire();
+    const timeout = queue.acquire(30);
+    await expect(timeout).rejects.toThrow("生成队列繁忙");
+    // 超时者必须从等待队列移除：释放后应能让新任务立即获得许可。
+    const next = queue.acquire(1000);
+    release();
+    const releaseNext = await next;
+    releaseNext();
   });
 });

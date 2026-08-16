@@ -69,3 +69,8 @@ const seedAll = sqlite.transaction(() => {
 seedAll();
 
 export const db = drizzle(sqlite, { schema });
+
+// WAL 无自动检查点时会无限增长，断电也有丢数据风险；在低频路径上主动截断。
+export function checkpointWal() {
+  sqlite.pragma("wal_checkpoint(TRUNCATE)");
+}

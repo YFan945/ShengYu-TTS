@@ -1,16 +1,14 @@
 import { eq, isNotNull } from "drizzle-orm";
 import { NextResponse } from "next/server";
-import { z } from "zod";
 import { db } from "@/lib/db";
 import { generations, voiceAssets } from "@/lib/db/schema";
+import { cleanupActionSchema } from "@/lib/types";
 import { deleteDataFile } from "@/lib/storage";
 import { purgeExpired } from "@/lib/workspace";
 export const runtime = "nodejs";
 
-const cleanupSchema = z.object({ action: z.enum(["expired", "trash", "previews", "failed"]) });
-
 export async function POST(request: Request) {
-  const parsed = cleanupSchema.safeParse(await request.json().catch(() => null));
+  const parsed = cleanupActionSchema.safeParse(await request.json().catch(() => null));
   if (!parsed.success) return NextResponse.json({ error: "未知清理操作" }, { status: 400 });
   const { action } = parsed.data;
   if (action === "expired") return NextResponse.json({ ok: true, count: await purgeExpired() });

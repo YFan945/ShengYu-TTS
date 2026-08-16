@@ -5,7 +5,7 @@ export class QueueTimeoutError extends Error {
   }
 }
 
-class Semaphore {
+export class Semaphore {
   private active = 0;
   private readonly waiting: Array<{ resume: () => void; reject: (error: Error) => void }> = [];
 

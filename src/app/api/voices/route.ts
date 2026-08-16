@@ -8,5 +8,6 @@ export const runtime = "nodejs";
 
 export async function GET() {
   const rows = await db.select().from(voiceAssets).orderBy(desc(voiceAssets.createdAt));
-  return NextResponse.json(rows.map(toVoiceDto));
+  // 音色列表变化不频繁，短缓存可减少页面切换时的重复拉取。
+  return NextResponse.json(rows.map(toVoiceDto), { headers: { "Cache-Control": "private, max-age=15" } });
 }

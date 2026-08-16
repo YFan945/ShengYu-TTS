@@ -47,6 +47,13 @@ export const synthesisRequestSchema = z.object({
 });
 export type SynthesisRequest = z.infer<typeof synthesisRequestSchema>;
 
+export const bulkActionSchema = z.object({
+  ids: z.array(z.string().min(1)).min(1, "请选择要处理的记录").max(100, "一次最多处理 100 条记录"),
+  action: z.enum(["trash", "restore", "purge"]),
+});
+
+export const cleanupActionSchema = z.object({ action: z.enum(["expired", "trash", "previews", "failed"]) });
+
 export type VoiceAssetDto = {
   id: string; kind: "preset" | "design" | "clone"; origin: "official" | "builtin" | "user";
   name: string; description: string; providerVoiceId: string | null; language: string; gender: string;

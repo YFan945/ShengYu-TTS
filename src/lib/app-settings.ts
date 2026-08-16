@@ -8,10 +8,11 @@ export const settingsSchema = z.object({
   closeBehavior: z.enum(["ask", "exit", "background"]).default("ask"),
   fontSize: z.enum(["small", "standard", "large", "extra-large"]).default("standard"),
   theme: z.enum(["iris", "ocean", "forest", "amber"]).default("iris"),
+  appearance: z.enum(["auto", "light", "dark"]).default("auto"),
 });
 
 export type AppSettings = z.infer<typeof settingsSchema>;
-export const DEFAULT_SETTINGS: AppSettings = { closeBehavior: "ask", fontSize: "standard", theme: "iris" };
+export const DEFAULT_SETTINGS: AppSettings = { closeBehavior: "ask", fontSize: "standard", theme: "iris", appearance: "auto" };
 
 const SETTINGS_ROOT = resolve(/*turbopackIgnore: true*/ process.env.SHENGYU_USER_DATA_DIR || process.cwd());
 const SETTINGS_FILE = join(SETTINGS_ROOT, "app-settings.json");

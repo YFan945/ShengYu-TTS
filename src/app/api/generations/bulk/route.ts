@@ -1,20 +1,15 @@
 import { inArray } from "drizzle-orm";
 import { NextResponse } from "next/server";
-import { z } from "zod";
 import { db } from "@/lib/db";
 import { generations } from "@/lib/db/schema";
+import { bulkActionSchema } from "@/lib/types";
 import { deleteDataFile } from "@/lib/storage";
 import { trashPurgeAt } from "@/lib/workspace-rules";
 
 export const runtime = "nodejs";
 
-const bulkSchema = z.object({
-  ids: z.array(z.string().min(1)).min(1, "请选择要处理的记录").max(100, "一次最多处理 100 条记录"),
-  action: z.enum(["trash", "restore", "purge"]),
-});
-
 export async function POST(request: Request) {
-  const parsed = bulkSchema.safeParse(await request.json().catch(() => null));
+  const parsed = bulkActionSchema.safeParse(await request.json().catch(() => null));
   if (!parsed.success) return NextResponse.json({ error: parsed.error.issues[0]?.message || "批量操作参数无效" }, { status: 400 });
   const ids = [...new Set(parsed.data.ids)].slice(0, 100);
   if (parsed.data.action === "trash") {
