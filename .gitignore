@@ -26,3 +26,11 @@ mobile/android/app/build/
 mobile/android/build/
 dist-mobile/
 .zcode/
+.trae/
+output/
+dist-web/
+dist-web*.zip
+*.log
+legacy-user-data-backup-*/
+shengyu-ppt.html
+data/previews/*
