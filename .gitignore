@@ -25,3 +25,4 @@ mobile/android/local.properties
 mobile/android/app/build/
 mobile/android/build/
 dist-mobile/
+.zcode/
