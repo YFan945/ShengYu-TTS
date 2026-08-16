@@ -13,6 +13,7 @@ export default defineConfig([
   globalIgnores([
     ".next/**",
     ".desktop-runtime/**",
+    ".trae/**",
     "dist-desktop*/**",
     "data/**",
     "output/**",

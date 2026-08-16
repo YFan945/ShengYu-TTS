@@ -51,6 +51,9 @@ for (const [column, definition] of [
   ["duration_ms", "INTEGER"], ["voice_snapshot_json", "TEXT"], ["deleted_at", "INTEGER"], ["purge_at", "INTEGER"],
 ] as const) ensureColumn("generations", column, definition);
 
+// 上次进程退出时可能残留 queued/running 状态的记录，冷启动时统一标记为失败。
+sqlite.prepare("UPDATE generations SET status = 'failed', error = '服务重启，上次生成已中断' WHERE status IN ('queued', 'running')").run();
+
 sqlite.prepare("UPDATE voice_assets SET updated_at = created_at WHERE updated_at = 0").run();
 const seed = sqlite.prepare(`INSERT OR IGNORE INTO voice_assets
   (id, kind, name, description, recipe_json, authorized, favorite, origin, provider_voice_id, language, gender, tags_json, preview_text, protected, created_at, updated_at)

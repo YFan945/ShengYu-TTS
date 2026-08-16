@@ -62,14 +62,17 @@ function friendlyError(status: number, detail: string): string {
   return detail ? `${prefix} ${detail.slice(0, 320)}` : prefix;
 }
 
-async function mimoFetch(path: string, init: RequestInit): Promise<Response> {
+async function mimoFetch(path: string, init: RequestInit, externalSignal?: AbortSignal): Promise<Response> {
   const apiKey = process.env.MIMO_API_KEY;
   if (!apiKey) throw new MimoApiError("尚未配置 MIMO_API_KEY，请先在 .env.local 中设置。", 401);
 
   let lastError: unknown;
   for (let attempt = 0; attempt < 3; attempt += 1) {
+    if (externalSignal?.aborted) throw new Error("生成已被客户端取消");
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), 180_000);
+    const abortWithClient = () => controller.abort();
+    externalSignal?.addEventListener("abort", abortWithClient, { once: true });
     try {
       const response = await fetch(`${getMimoBase()}${path}`, {
         ...init,
@@ -87,11 +90,13 @@ async function mimoFetch(path: string, init: RequestInit): Promise<Response> {
       }
       lastError = new MimoApiError(friendlyError(response.status, detail), response.status);
     } catch (error) {
+      if (externalSignal?.aborted) throw new Error("生成已被客户端取消");
       if (error instanceof MimoApiError && !RETRYABLE.has(error.status)) throw error;
       lastError = error;
       if (attempt === 2) break;
     } finally {
       clearTimeout(timeout);
+      externalSignal?.removeEventListener("abort", abortWithClient);
     }
     const delay = 450 * 2 ** attempt + Math.floor(Math.random() * 220);
     await new Promise((resolve) => setTimeout(resolve, delay));
@@ -100,11 +105,11 @@ async function mimoFetch(path: string, init: RequestInit): Promise<Response> {
   throw new MimoApiError(lastError instanceof Error && lastError.name === "AbortError" ? "MiMo 请求超时。" : "无法连接 MiMo 服务。", 503);
 }
 
-export async function generateSpeech(request: GenerationRequest, cloneVoice?: string) {
+export async function generateSpeech(request: GenerationRequest, cloneVoice?: string, signal?: AbortSignal) {
   const response = await mimoFetch("/chat/completions", {
     method: "POST",
     body: JSON.stringify(buildMimoPayload(request, cloneVoice, false)),
-  });
+  }, signal);
   const body = await response.json() as {
     choices?: Array<{ message?: { audio?: { data?: string } } }>;
     usage?: Record<string, unknown>;
@@ -114,11 +119,11 @@ export async function generateSpeech(request: GenerationRequest, cloneVoice?: st
   return { bytes: Buffer.from(data, "base64"), usage: body.usage || null };
 }
 
-export async function openSpeechStream(request: GenerationRequest, cloneVoice?: string): Promise<Response> {
+export async function openSpeechStream(request: GenerationRequest, cloneVoice?: string, signal?: AbortSignal): Promise<Response> {
   return mimoFetch("/chat/completions", {
     method: "POST",
     body: JSON.stringify(buildMimoPayload(request, cloneVoice, true)),
-  });
+  }, signal);
 }
 
 export async function* readAudioStream(response: Response): AsyncGenerator<string> {
@@ -134,25 +139,28 @@ export async function* readAudioStream(response: Response): AsyncGenerator<strin
   const reader = response.body.getReader();
   const decoder = new TextDecoder();
   let buffer = "";
+  const parseLine = (line: string): string | null => {
+    if (!line.startsWith("data:")) return null;
+    const raw = line.slice(5).trim();
+    if (!raw || raw === "[DONE]") return null;
+    try {
+      const chunk = JSON.parse(raw) as { choices?: Array<{ delta?: { audio?: { data?: string } } }> };
+      return chunk.choices?.[0]?.delta?.audio?.data || null;
+    } catch {
+      // Ignore keep-alive or non-JSON SSE lines.
+      return null;
+    }
+  };
   while (true) {
     const { done, value } = await reader.read();
     buffer += decoder.decode(value, { stream: !done });
     const lines = buffer.split(/\r?\n/);
     buffer = lines.pop() || "";
-    for (const line of lines) {
-      if (!line.startsWith("data:")) continue;
-      const raw = line.slice(5).trim();
-      if (!raw || raw === "[DONE]") continue;
-      try {
-        const chunk = JSON.parse(raw) as { choices?: Array<{ delta?: { audio?: { data?: string } } }> };
-        const data = chunk.choices?.[0]?.delta?.audio?.data;
-        if (data) yield data;
-      } catch {
-        // Ignore keep-alive or non-JSON SSE lines.
-      }
-    }
+    for (const line of lines) { const data = parseLine(line); if (data) yield data; }
     if (done) break;
   }
+  // 流结束时残留 buffer 里可能还有最后一行没有换行符的 data。
+  if (buffer) { const data = parseLine(buffer); if (data) yield data; }
 }
 
 export async function checkMimoHealth() {

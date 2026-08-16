@@ -3,7 +3,7 @@ import { synthesisRequestSchema } from "@/lib/types";
 import { createGeneration, getGeneration, listGenerations, toGenerationDto, updateGeneration } from "@/lib/generation-store";
 import { generateSpeech, MimoApiError, modelForMode } from "@/lib/mimo";
 import { generationQueue } from "@/lib/queue";
-import { pcm16ToWav, saveGeneratedAudio } from "@/lib/storage";
+import { pcm16ToWav, saveGeneratedAudio, wavDurationMs } from "@/lib/storage";
 import { resolveCloneVoice } from "@/lib/clone-voice";
 import { getVoice, resolveSynthesisRequest, voiceSnapshot } from "@/lib/voice-store";
 import { purgeExpired } from "@/lib/workspace";
@@ -36,14 +36,14 @@ export async function POST(request: Request) {
   const model = modelForMode(input.mode);
   await createGeneration(id, input, model, input.format, voice.id, voiceSnapshot(voice));
   const startedAt = Date.now();
-  const release = await generationQueue.acquire();
+  let release: (() => void) | null = null;
   try {
+    release = await generationQueue.acquire();
     await updateGeneration(id, { status: "running" });
     const cloneVoice = input.mode === "clone" ? await resolveCloneVoice(input.voiceAssetId) : undefined;
-    const result = await generateSpeech(input, cloneVoice);
+    const result = await generateSpeech(input, cloneVoice, request.signal);
     const storedBytes = input.format === "pcm16" ? pcm16ToWav(result.bytes) : result.bytes;
     const audioPath = await saveGeneratedAudio(id, storedBytes, input.format);
-    const { wavDurationMs } = await import("@/lib/storage");
     await updateGeneration(id, { status: "completed", audioPath, durationMs: input.format === "mp3" ? null : wavDurationMs(storedBytes), usageJson: JSON.stringify(result.usage), elapsedMs: Date.now() - startedAt });
     const row = await getGeneration(id);
     return NextResponse.json(row ? toGenerationDto(row) : { id, status: "completed", audioUrl: `/api/generations/${id}/audio` }, { status: 201 });
@@ -52,6 +52,6 @@ export async function POST(request: Request) {
     await updateGeneration(id, { status: "failed", error: message, elapsedMs: Date.now() - startedAt });
     return NextResponse.json({ error: message, generationId: id }, { status: error instanceof MimoApiError ? error.status : 500 });
   } finally {
-    release();
+    release?.();
   }
 }

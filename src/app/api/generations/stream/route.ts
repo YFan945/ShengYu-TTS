@@ -19,18 +19,35 @@ export async function POST(request: Request) {
   const model = modelForMode(input.mode);
   await createGeneration(id, input, model, "pcm16", voice.id, voiceSnapshot(voice));
   const encoder = new TextEncoder();
-  const send = (controller: ReadableStreamDefaultController, event: StreamEvent) => controller.enqueue(encoder.encode(`${JSON.stringify(event)}\n`));
+  const startedAt = Date.now();
+
+  // 客户端断开时中止上游 MiMo 请求，避免继续消耗配额。
+  const upstream = new AbortController();
+  let clientGone = false;
+  let release: (() => void) | null = null;
+  const disconnect = () => {
+    if (clientGone) return;
+    clientGone = true;
+    upstream.abort();
+    release?.();
+    void updateGeneration(id, { status: "failed", error: "客户端中断了本次生成", elapsedMs: Date.now() - startedAt });
+  };
+  request.signal.addEventListener("abort", disconnect);
+
+  const send = (controller: ReadableStreamDefaultController, event: StreamEvent) => {
+    if (!clientGone) controller.enqueue(encoder.encode(`${JSON.stringify(event)}\n`));
+  };
 
   const stream = new ReadableStream({
     async start(controller) {
       send(controller, { type: "metadata", generationId: id, sampleRate: 24000 });
-      const startedAt = Date.now();
       const buffers: Buffer[] = [];
-      const release = await generationQueue.acquire();
       try {
+        release = await generationQueue.acquire();
+        if (clientGone) return;
         await updateGeneration(id, { status: "running" });
         const cloneVoice = input.mode === "clone" ? await resolveCloneVoice(input.voiceAssetId) : undefined;
-        const response = await openSpeechStream(input, cloneVoice);
+        const response = await openSpeechStream(input, cloneVoice, upstream.signal);
         for await (const data of readAudioStream(response)) {
           buffers.push(Buffer.from(data, "base64"));
           send(controller, { type: "audio", data });
@@ -43,13 +60,17 @@ export async function POST(request: Request) {
         if (!row) throw new Error("生成记录写入失败");
         send(controller, { type: "done", generation: toGenerationDto(row) });
       } catch (error) {
+        if (clientGone) return;
         const message = error instanceof Error ? error.message : "流式生成失败";
         await updateGeneration(id, { status: "failed", error: message, elapsedMs: Date.now() - startedAt });
         send(controller, { type: "error", message, code: error instanceof MimoApiError ? error.status : 500 });
       } finally {
-        release();
-        controller.close();
+        release?.();
+        if (!clientGone) controller.close();
       }
+    },
+    cancel() {
+      disconnect();
     },
   });
 

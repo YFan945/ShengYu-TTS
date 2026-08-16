@@ -1,6 +1,6 @@
 import "server-only";
 
-import { mkdir, readFile, unlink, writeFile } from "node:fs/promises";
+import { access, mkdir, readFile, unlink, writeFile } from "node:fs/promises";
 import { dirname, extname, join, relative, resolve, sep } from "node:path";
 
 export const DATA_ROOT = resolve(/*turbopackIgnore: true*/ process.env.SHENGYU_DATA_DIR || join(process.cwd(), "data"));
@@ -48,6 +48,16 @@ export function wavDurationMs(bytes: Buffer): number | null {
 
 export async function readDataFile(relativePath: string): Promise<Buffer> {
   return readFile(/*turbopackIgnore: true*/ resolveDataPath(relativePath));
+}
+
+export async function dataFileExists(relativePath: string | null): Promise<boolean> {
+  if (!relativePath) return false;
+  try {
+    await access(resolveDataPath(relativePath));
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 export async function deleteDataFile(relativePath: string | null): Promise<void> {

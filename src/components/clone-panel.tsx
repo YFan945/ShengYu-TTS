@@ -1,24 +1,40 @@
 "use client";
 
-import { useRef, useState } from "react";
-import { CheckCircle2, FileAudio, Mic, Square, Upload } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
+import { CheckCircle2, FileAudio, Mic, Square, Upload, X } from "lucide-react";
 import { encodeWav, normalizeAudioFile } from "@/lib/browser-audio";
 import { InlineAudioPreview } from "@/components/inline-audio-preview";
 
 export function ClonePanel({ onCreated }: { onCreated: (id?: string) => void }) {
   const [file, setFile] = useState<File | null>(null);
+  const [sampleUrl, setSampleUrl] = useState("");
   const [duration, setDuration] = useState(0);
   const [name, setName] = useState("");
   const [description, setDescription] = useState("");
   const [previewText, setPreviewText] = useState("你好，这里是声屿。愿这段声音，为你的故事带来恰到好处的温度。");
   const [consent, setConsent] = useState(false);
   const [recording, setRecording] = useState(false);
+  const [recordSeconds, setRecordSeconds] = useState(0);
   const [busy, setBusy] = useState(false);
   const [saveLocked, setSaveLocked] = useState(false);
   const [message, setMessage] = useState("");
   const [feedback, setFeedback] = useState<{ tone: "success" | "warning"; text: string } | null>(null);
   const recorderRef = useRef<{ stream: MediaStream; context: AudioContext; processor: ScriptProcessorNode; chunks: Float32Array[] } | null>(null);
   const saveGuardRef = useRef(false);
+
+  // 样本试听地址的生命周期跟着文件走，卸载时释放，避免每次渲染泄漏 Object URL。
+  useEffect(() => {
+    if (!file) { setSampleUrl(""); return; }
+    const url = URL.createObjectURL(file);
+    setSampleUrl(url);
+    return () => URL.revokeObjectURL(url);
+  }, [file]);
+
+  useEffect(() => {
+    if (!recording) return;
+    const timer = window.setInterval(() => setRecordSeconds((seconds) => seconds + 1), 1000);
+    return () => window.clearInterval(timer);
+  }, [recording]);
 
   async function prepare(selected: File) {
     setMessage("正在分析并裁剪首尾静音…");
@@ -31,27 +47,46 @@ export function ClonePanel({ onCreated }: { onCreated: (id?: string) => void }) 
   }
 
   async function startRecording() {
-    const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-    const context = new AudioContext();
-    const source = context.createMediaStreamSource(stream);
-    const processor = context.createScriptProcessor(4096, 1, 1);
-    const chunks: Float32Array[] = [];
-    processor.onaudioprocess = (event) => chunks.push(new Float32Array(event.inputBuffer.getChannelData(0)));
-    source.connect(processor); processor.connect(context.destination);
-    recorderRef.current = { stream, context, processor, chunks };
-    setRecording(true); setMessage("正在录音，请保持环境安静");
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      const context = new AudioContext();
+      const source = context.createMediaStreamSource(stream);
+      const processor = context.createScriptProcessor(4096, 1, 1);
+      const chunks: Float32Array[] = [];
+      processor.onaudioprocess = (event) => chunks.push(new Float32Array(event.inputBuffer.getChannelData(0)));
+      source.connect(processor); processor.connect(context.destination);
+      recorderRef.current = { stream, context, processor, chunks };
+      setRecording(true); setRecordSeconds(0); setMessage("正在录音，请保持环境安静");
+    } catch (error) {
+      const denied = error instanceof DOMException && (error.name === "NotAllowedError" || error.name === "SecurityError");
+      setMessage(denied ? "麦克风权限被拒绝，请在浏览器地址栏允许麦克风后重试。" : "无法启动录音，请检查麦克风设备是否可用。");
+    }
+  }
+
+  async function teardownRecording(): Promise<{ chunks: Float32Array[]; sampleRate: number } | null> {
+    const recorder = recorderRef.current;
+    if (!recorder) return null;
+    recorder.processor.disconnect(); recorder.stream.getTracks().forEach((track) => track.stop());
+    const { chunks, context } = recorder;
+    const sampleRate = context.sampleRate;
+    await context.close(); recorderRef.current = null;
+    setRecording(false); setRecordSeconds(0);
+    return { chunks, sampleRate };
   }
 
   async function stopRecording() {
-    const recorder = recorderRef.current;
-    if (!recorder) return;
-    recorder.processor.disconnect(); recorder.stream.getTracks().forEach((track) => track.stop());
-    const length = recorder.chunks.reduce((sum, chunk) => sum + chunk.length, 0);
+    const captured = await teardownRecording();
+    if (!captured) return;
+    const length = captured.chunks.reduce((sum, chunk) => sum + chunk.length, 0);
     const joined = new Float32Array(length); let offset = 0;
-    recorder.chunks.forEach((chunk) => { joined.set(chunk, offset); offset += chunk.length; });
-    const blob = encodeWav([joined], recorder.context.sampleRate);
-    await recorder.context.close(); recorderRef.current = null; setRecording(false);
+    captured.chunks.forEach((chunk) => { joined.set(chunk, offset); offset += chunk.length; });
+    const blob = encodeWav([joined], captured.sampleRate);
     await prepare(new File([blob], `我的录音-${Date.now()}.wav`, { type: "audio/wav" }));
+  }
+
+  async function cancelRecording() {
+    await teardownRecording();
+    setMessage("录音已取消，样本未保存。");
   }
 
   function showFeedback(next: { tone: "success" | "warning"; text: string }) {
@@ -96,8 +131,9 @@ export function ClonePanel({ onCreated }: { onCreated: (id?: string) => void }) 
         <button type="button" className={recording ? "record-button recording" : "record-button"} onClick={recording ? stopRecording : startRecording}>
           {recording ? <Square size={16} /> : <Mic size={17} />}{recording ? "停止录音" : "直接录音"}
         </button>
+        {recording && <><span className="record-timer" role="timer" aria-label="录音时长">{Math.floor(recordSeconds / 60)}:{String(recordSeconds % 60).padStart(2, "0")}</span><button type="button" className="record-cancel" onClick={cancelRecording}><X size={14} />取消录音</button></>}
       </div>
-      {file && <div className="sample-preview"><CheckCircle2 size={18} /><div><strong>{file.name}</strong><span>{duration.toFixed(1)} 秒 · {(file.size / 1024 / 1024).toFixed(2)} MB · 已裁剪静音</span></div><audio controls src={URL.createObjectURL(file)} /></div>}
+      {file && <div className="sample-preview"><CheckCircle2 size={18} /><div><strong>{file.name}</strong><span>{duration.toFixed(1)} 秒 · {(file.size / 1024 / 1024).toFixed(2)} MB · 已裁剪静音</span></div>{sampleUrl && <audio controls src={sampleUrl} />}</div>}
       <div className="field-grid two"><label>音色名称<input value={name} onChange={(e) => setName(e.target.value)} placeholder="例如：我的旁白声" /></label><label>使用备注<input value={description} onChange={(e) => setDescription(e.target.value)} placeholder="适合纪录片与长文朗读" /></label></div>
       <label className="clone-preview-text">试听文案<input value={previewText} onChange={(e) => setPreviewText(e.target.value)} /></label>
       <label className="consent"><input type="checkbox" checked={consent} onChange={(e) => setConsent(e.target.checked)} /><span>我确认已获得声音本人明确授权，并仅将样本用于合法用途。</span></label>

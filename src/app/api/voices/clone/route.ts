@@ -8,14 +8,20 @@ import { cloneVoiceSignature, normalizeVoiceText } from "@/lib/voice-dedup";
 
 export const runtime = "nodejs";
 
+const MAX_UPLOAD_BYTES = 12 * 1024 * 1024;
+
 export async function POST(request: Request) {
-  const form = await request.formData();
+  const declaredLength = Number(request.headers.get("content-length") || 0);
+  if (declaredLength > MAX_UPLOAD_BYTES) return NextResponse.json({ error: "样本文件过大，请上传更短的音频" }, { status: 413 });
+  const form = await request.formData().catch(() => null);
+  if (!form) return NextResponse.json({ error: "请求格式无效，请重新上传" }, { status: 400 });
   const file = form.get("file");
   const name = String(form.get("name") || "").trim();
   const description = String(form.get("description") || "").trim();
   const previewText = String(form.get("previewText") || "").trim() || "你好，这里是声屿。愿这段声音，为你的故事带来恰到好处的温度。";
   const consent = form.get("consent") === "true";
   if (!(file instanceof File) || !name) return NextResponse.json({ error: "请选择样本并填写音色名称" }, { status: 400 });
+  if (file.size > MAX_UPLOAD_BYTES) return NextResponse.json({ error: "样本文件过大，请上传更短的音频" }, { status: 413 });
   if (!consent) return NextResponse.json({ error: "必须确认已获得声音本人授权" }, { status: 400 });
 
   const bytes = Buffer.from(await file.arrayBuffer());

@@ -2,7 +2,7 @@ import "server-only";
 import { and, eq, isNotNull, lt } from "drizzle-orm";
 import { mkdir, readdir, stat, writeFile } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
-import { strFromU8, strToU8, unzipSync, zipSync } from "fflate";
+import { strFromU8, strToU8, unzip, zip } from "fflate";
 import { db } from "@/lib/db";
 import { consentRecords, generations, projects, voiceAssets } from "@/lib/db/schema";
 import { DATA_ROOT, deleteDataFile, readDataFile, resolveDataPath } from "@/lib/storage";
@@ -40,7 +40,10 @@ export async function createBackup(): Promise<Uint8Array> {
   const manifest: BackupManifest = { version: 1, createdAt: Date.now(), tables: { projects: projectRows, voices, generations: generationRows, consents }, files };
   const entries: Record<string, Uint8Array> = { "manifest.json": strToU8(JSON.stringify(manifest)) };
   for (const path of files) { try { entries[`files/${path}`] = await readDataFile(path); } catch { /* missing media is noted by absence */ } }
-  const result = zipSync(entries, { level: 6 });
+  // 异步压缩，避免大备份冻结事件循环（阻塞期间所有合成流都会停摆）。
+  const result = await new Promise<Uint8Array>((resolve, reject) => {
+    zip(entries, { level: 6 }, (error, data) => (error ? reject(new Error("备份压缩失败")) : resolve(data)));
+  });
   await writeFile(join(DATA_ROOT, ".last-backup"), String(manifest.createdAt));
   return result;
 }
@@ -48,7 +51,11 @@ export async function createBackup(): Promise<Uint8Array> {
 export async function restoreBackup(bytes: Uint8Array) {
   if (bytes.byteLength > 500 * 1024 * 1024) throw new Error("备份文件不能超过 500 MB");
   let entries: Record<string, Uint8Array>;
-  try { entries = unzipSync(bytes); } catch { throw new Error("备份 ZIP 无法解压"); }
+  try {
+    entries = await new Promise<Record<string, Uint8Array>>((resolve, reject) => {
+      unzip(bytes, {}, (error, data) => (error ? reject(error) : resolve(data)));
+    });
+  } catch { throw new Error("备份 ZIP 无法解压"); }
   if (Object.keys(entries).some((path) => !isSafeBackupPath(path))) throw new Error("备份中包含不安全路径");
   const raw = entries["manifest.json"]; if (!raw) throw new Error("备份缺少 manifest.json");
   const manifest = JSON.parse(strFromU8(raw)) as BackupManifest;

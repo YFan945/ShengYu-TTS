@@ -1,8 +1,9 @@
 import "server-only";
 
-import { and, desc, eq, gte, isNotNull, isNull, like, lte } from "drizzle-orm";
+import { and, desc, eq, gte, isNotNull, isNull, lte, sql } from "drizzle-orm";
 import { db } from "@/lib/db";
 import { generations } from "@/lib/db/schema";
+import { generationRequestSchema } from "@/lib/types";
 import type { GenerationDto, GenerationRequest, OutputFormat, StudioMode } from "@/lib/types";
 
 type GenerationRow = typeof generations.$inferSelect;
@@ -10,6 +11,19 @@ type GenerationRow = typeof generations.$inferSelect;
 function safeJson<T>(value: string | null): T | null {
   if (!value) return null;
   try { return JSON.parse(value) as T; } catch { return null; }
+}
+
+// 历史行可能因异常写入留下损坏的 input_json，降级为占位请求避免整页崩溃。
+const FALLBACK_INPUT: GenerationRequest = { mode: "preset", voice: "mimo_default", text: "（原始请求数据已损坏）", direction: "", format: "wav" };
+
+function parseInput(value: string | null): GenerationRequest {
+  if (!value) return FALLBACK_INPUT;
+  try {
+    const parsed = generationRequestSchema.safeParse(JSON.parse(value));
+    return parsed.success ? parsed.data : FALLBACK_INPUT;
+  } catch {
+    return FALLBACK_INPUT;
+  }
 }
 
 export function toGenerationDto(row: GenerationRow): GenerationDto {
@@ -20,7 +34,7 @@ export function toGenerationDto(row: GenerationRow): GenerationDto {
     mode: row.mode as StudioMode,
     model: row.model,
     status: row.status as GenerationDto["status"],
-    input: safeJson<GenerationRequest>(row.inputJson)!,
+    input: parseInput(row.inputJson),
     audioUrl: row.audioPath ? `/api/generations/${row.id}/audio` : null,
     format: row.format as OutputFormat,
     usage: safeJson<Record<string, unknown>>(row.usageJson),
@@ -66,7 +80,11 @@ export async function listGenerations(filters: { mode?: string; status?: string;
   if (filters.projectId) conditions.push(eq(generations.projectId, filters.projectId));
   if (filters.from) conditions.push(gte(generations.createdAt, filters.from));
   if (filters.to) conditions.push(lte(generations.createdAt, filters.to));
-  if (filters.query) conditions.push(like(generations.inputJson, `%${filters.query}%`));
+  if (filters.query) {
+    // LIKE 中 %、_、\ 都是通配符/转义符，必须转义成字面量再匹配。
+    const pattern = `%${filters.query.replace(/[\\%_]/g, (ch) => `\\${ch}`)}%`;
+    conditions.push(sql`${generations.inputJson} LIKE ${pattern} ESCAPE ${"\\"}`);
+  }
   return db.select().from(generations)
     .where(conditions.length ? and(...conditions) : undefined)
     .orderBy(desc(generations.createdAt))

@@ -38,24 +38,27 @@ export function StudioClient() {
   const composedPrompt = useMemo(() => designPrompt || `${design.age}的${design.gender}声音，${design.texture}；说话${design.emotion}，节奏${design.pace}，像一位${design.role}。`, [design, designPrompt]);
 
   const loadVoices = useCallback(async (preferId?: string) => {
-    const response = await fetch("/api/voices"); if (!response.ok) return; const data = await response.json() as VoiceAssetDto[]; setVoices(data);
-    const requested = preferId || new URLSearchParams(window.location.search).get("voiceId") || "";
-    const next = data.find((v) => v.id === requested)?.id || data.find((v) => v.id === "system-preset-冰糖")?.id || data[0]?.id || "";
-    setVoiceId((current) => current && data.some((v) => v.id === current) ? current : next);
-    if (requested && !data.some((v) => v.id === requested)) setMessage("原选音色不存在，已为你切换到默认音色。");
+    try {
+      const response = await fetch("/api/voices"); if (!response.ok) return; const data = await response.json() as VoiceAssetDto[]; setVoices(data);
+      const requested = preferId || new URLSearchParams(window.location.search).get("voiceId") || "";
+      const next = data.find((v) => v.id === requested)?.id || data.find((v) => v.id === "system-preset-冰糖")?.id || data[0]?.id || "";
+      setVoiceId((current) => current && data.some((v) => v.id === current) ? current : next);
+      if (requested && !data.some((v) => v.id === requested)) setMessage("原选音色不存在，已为你切换到默认音色。");
+    } catch { setMessage("音色列表加载失败，请刷新页面重试。"); }
   }, []);
-  const loadHistory = useCallback(async () => { const r = await fetch("/api/generations"); if (r.ok) setResults((await r.json()).slice(0, 8)); }, []);
+  const loadHistory = useCallback(async () => { try { const r = await fetch("/api/generations"); if (r.ok) setResults((await r.json()).slice(0, 8)); } catch { /* 历史加载失败不打断创作 */ } }, []);
 
   useEffect(() => {
     const params = new URLSearchParams(window.location.search); const target = params.get("panel") as Panel | null; if (target && panels.some((p) => p.id === target)) setPanel(target);
     setRecentIds(JSON.parse(localStorage.getItem("shengyu-recent-voices") || "[]"));
-    void loadVoices(); void loadHistory(); fetch("/api/health/mimo").then((r) => r.json()).then(setHealth);
-    fetch("/api/projects").then((r) => r.json()).then(async (items: Project[]) => { if (items[0]) { setProject(items[0]); setText(items[0].script || text); return; } const created = await fetch("/api/projects", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ title: "第一段声音" }) }).then((r) => r.json()); setProject(created); });
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+    void loadVoices(); void loadHistory();
+    fetch("/api/health/mimo").then((r) => r.json()).then(setHealth).catch(() => setHealth({ configured: true, reachable: false, message: "本地服务连接失败，请刷新重试" }));
+    // 服务端 GET 在项目列表为空时会自动创建首个项目，这里不再主动 POST，避免双开页面重复创建。
+    fetch("/api/projects").then((r) => r.json()).then((items: Project[]) => { if (items[0]) { setProject(items[0]); setText((current) => items[0].script || current); } }).catch(() => undefined);
+  }, [loadVoices, loadHistory]);
   useEffect(() => { if (!project) return; const timer = setTimeout(() => fetch(`/api/projects/${project.id}`, { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ title: project.title, script: text, defaultMode: "preset" }) }), 700); return () => clearTimeout(timer); }, [project, text]);
 
-  const filteredVoices = voices.filter((v) => (!query || `${v.name}${v.description}${v.tags.join("")}`.toLowerCase().includes(query.toLowerCase())) && (!origin || (origin === "recent" ? recentIds.includes(v.id) : v.origin === origin)) && (!gender || v.gender === gender) && (!language || v.language === language));
+  const filteredVoices = useMemo(() => voices.filter((v) => (!query || `${v.name}${v.description}${v.tags.join("")}`.toLowerCase().includes(query.toLowerCase())) && (!origin || (origin === "recent" ? recentIds.includes(v.id) : v.origin === origin)) && (!gender || v.gender === gender) && (!language || v.language === language)), [voices, query, origin, gender, language, recentIds]);
   function chooseVoice(id: string) { setVoiceId(id); setPanel("synthesis"); setMessage("音色已就位，现在可以开始合成。"); const recent = JSON.parse(localStorage.getItem("shengyu-recent-voices") || "[]") as string[]; const next = [id, ...recent.filter((v) => v !== id)].slice(0, 8); localStorage.setItem("shengyu-recent-voices", JSON.stringify(next)); setRecentIds(next); window.history.replaceState(null, "", `/?panel=synthesis&voiceId=${encodeURIComponent(id)}`); }
   function insertTag(tag: string) { const node = textArea.current; const token = `[${tag}]`; const start = node?.selectionStart ?? text.length; const end = node?.selectionEnd ?? text.length; setText(text.slice(0, start) + token + text.slice(end)); requestAnimationFrame(() => { node?.focus(); node?.setSelectionRange(start + token.length, start + token.length); }); }
 
