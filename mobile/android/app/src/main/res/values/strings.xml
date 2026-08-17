@@ -210,4 +210,7 @@
     <string name="studio_draft_saved">草稿会自动保存</string>
     <string name="studio_generating">正在合成这段声音…</string>
     <string name="studio_generated">作品已生成并保存。</string>
+    <string name="studio_regenerate">重新生成</string>
+    <string name="studio_regenerate_hint">用相同音色与文本再生成一次</string>
+    <string name="ab_close">关闭对比</string>
 </resources>

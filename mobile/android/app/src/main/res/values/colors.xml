@@ -21,4 +21,29 @@
     <color name="danger_soft">#FAE8E5</color>
     <color name="ochre">#C98235</color>
     <color name="ochre_soft">#FFF1DF</color>
+    <!-- drawable 渐变/描边色（浅色值；深色值见 values-night/colors.xml） -->
+    <color name="bg_grad_start">#F8F8FC</color>
+    <color name="bg_grad_center">#F1F5FC</color>
+    <color name="bg_grad_end">#EEEAFE</color>
+    <color name="library_card_grad_end">#F6F4FF</color>
+    <color name="input_fill">#FAFAFD</color>
+    <color name="tabs_fill_start">#F4F2FF</color>
+    <color name="tabs_fill_end">#F0F5FF</color>
+    <color name="tabs_stroke">#DDD8FA</color>
+    <color name="mode_tab_fill">#F0EDFF</color>
+    <color name="mode_tab_stroke">#BFB4FF</color>
+    <color name="secondary_stroke">#CFC8FF</color>
+    <color name="secondary_stroke_pressed">#B9AFFF</color>
+    <color name="online_fill">#EAF7F3</color>
+    <color name="online_stroke">#CDECE3</color>
+    <color name="voice_panel_grad_start">#FBF9FF</color>
+    <color name="voice_panel_grad_end">#F2F7FF</color>
+    <color name="voice_panel_stroke">#D9D1FF</color>
+    <color name="avatar_grad_start">#DDD8FF</color>
+    <color name="avatar_grad_center">#F8F7FF</color>
+    <color name="avatar_grad_end">#DFF4EF</color>
+    <color name="avatar_stroke">#CFC8FF</color>
+    <color name="result_grad_start">#F1EFFF</color>
+    <color name="result_grad_end">#EAF8F5</color>
+    <color name="result_stroke">#DCD8FA</color>
 </resources>
