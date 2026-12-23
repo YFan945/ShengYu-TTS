@@ -19,12 +19,19 @@ function apply(settings: VisualSettings) {
   document.documentElement.dataset.theme = settings.theme;
   document.documentElement.dataset.fontSize = settings.fontSize;
   document.documentElement.dataset.appearance = resolveAppearance(settings.appearance);
+  try {
+    localStorage.setItem("shengyu-visual-prefs", JSON.stringify({
+      theme: settings.theme,
+      fontSize: settings.fontSize,
+      appearance: settings.appearance || "auto",
+    }));
+  } catch { /* ignore storage quota errors */ }
 }
 
 export function AppPreferences({ children }: { children: ReactNode }) {
   const pathname = usePathname();
   useEffect(() => {
-    fetch("/api/settings").then((response) => response.ok ? response.json() : null).then((body) => body?.settings && apply(body.settings)).catch(() => undefined);
+    fetch("/api/settings", { cache: "no-store" }).then((response) => response.ok ? response.json() : null).then((body) => body?.settings && apply(body.settings)).catch(() => undefined);
     const listener = (event: Event) => apply((event as CustomEvent<VisualSettings>).detail);
     window.addEventListener("shengyu:settings", listener);
     const media = window.matchMedia("(prefers-color-scheme: dark)");

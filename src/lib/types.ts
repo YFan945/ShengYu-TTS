@@ -68,6 +68,28 @@ export type StreamEvent =
   | { type: "done"; generation: GenerationDto }
   | { type: "error"; message: string; code?: number };
 
+export type ScriptSegment = {
+  id: string;
+  voiceAssetId: string;
+  direction: string;
+  text: string;
+  pauseMs: number;
+  generationId?: string | null;
+  audioUrl?: string | null;
+};
+
+export type ProjectDto = {
+  id: string;
+  title: string;
+  script: string;
+  defaultMode: string;
+  voiceAssetId?: string | null;
+  direction?: string;
+  segmentsJson?: string | null;
+  createdAt: number;
+  updatedAt: number;
+};
+
 export type GenerationDto = {
   id: string;
   projectId: string | null;

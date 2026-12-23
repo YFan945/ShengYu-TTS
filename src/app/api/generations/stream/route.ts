@@ -9,7 +9,7 @@ import { getVoice, resolveSynthesisRequest, voiceSnapshot } from "@/lib/voice-st
 export const runtime = "nodejs";
 
 export async function POST(request: Request) {
-  const parsed = synthesisRequestSchema.safeParse(await request.json());
+  const parsed = synthesisRequestSchema.safeParse(await request.json().catch(() => null));
   if (!parsed.success) return Response.json({ error: parsed.error.issues[0]?.message || "生成参数无效" }, { status: 400 });
   const voice = await getVoice(parsed.data.voiceAssetId);
   if (!voice) return Response.json({ error: "所选音色不存在或已删除" }, { status: 404 });
@@ -25,14 +25,19 @@ export async function POST(request: Request) {
   const upstream = new AbortController();
   let clientGone = false;
   let release: (() => void) | null = null;
+  const releaseOnce = () => {
+    const fn = release;
+    release = null;
+    fn?.();
+  };
   const disconnect = () => {
     if (clientGone) return;
     clientGone = true;
     upstream.abort();
-    release?.();
+    releaseOnce();
     void updateGeneration(id, { status: "failed", error: "客户端中断了本次生成", elapsedMs: Date.now() - startedAt });
   };
-  request.signal.addEventListener("abort", disconnect);
+  request.signal.addEventListener("abort", disconnect, { once: true });
 
   const send = (controller: ReadableStreamDefaultController, event: StreamEvent) => {
     if (!clientGone) controller.enqueue(encoder.encode(`${JSON.stringify(event)}\n`));
@@ -43,7 +48,7 @@ export async function POST(request: Request) {
       send(controller, { type: "metadata", generationId: id, sampleRate: 24000 });
       const buffers: Buffer[] = [];
       try {
-        release = await generationQueue.acquire();
+        release = await generationQueue.acquire(120_000, upstream.signal);
         if (clientGone) return;
         await updateGeneration(id, { status: "running" });
         const cloneVoice = input.mode === "clone" ? await resolveCloneVoice(input.voiceAssetId) : undefined;
@@ -65,7 +70,8 @@ export async function POST(request: Request) {
         await updateGeneration(id, { status: "failed", error: message, elapsedMs: Date.now() - startedAt });
         send(controller, { type: "error", message, code: error instanceof MimoApiError ? error.status : 500 });
       } finally {
-        release?.();
+        request.signal.removeEventListener("abort", disconnect);
+        releaseOnce();
         if (!clientGone) controller.close();
       }
     },

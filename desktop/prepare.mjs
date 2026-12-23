@@ -10,7 +10,10 @@ const sourceStandalone = join(projectRoot, ".next", "standalone");
 
 await rm(runtimeRoot, { recursive: true, force: true });
 await mkdir(serverRoot, { recursive: true });
-await cp(sourceStandalone, serverRoot, { recursive: true, dereference: true });
+// 仅复制运行时入口和依赖，排除本机凭据、工作区数据和历史构建。
+for (const entry of ["server.js", "package.json", "node_modules", ".next"]) {
+  await cp(join(sourceStandalone, entry), join(serverRoot, entry), { recursive: true, dereference: true });
+}
 // electron-builder 会把 extraResources 中名为 node_modules 的目录当作应用依赖
 // 重新收集，导致 standalone 运行时依赖被过滤。改名后通过 NODE_PATH 加载。
 const packagedModules = join(serverRoot, "server_modules");

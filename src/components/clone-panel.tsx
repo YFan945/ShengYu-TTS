@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import { CheckCircle2, FileAudio, Mic, Square, Upload, X } from "lucide-react";
+import { AudioPlayer } from "@/components/audio-player";
 import { encodeWav, normalizeAudioFile } from "@/lib/browser-audio";
 import { InlineAudioPreview } from "@/components/inline-audio-preview";
 
@@ -35,6 +36,16 @@ export function ClonePanel({ onCreated }: { onCreated: (id?: string) => void }) 
     const timer = window.setInterval(() => setRecordSeconds((seconds) => seconds + 1), 1000);
     return () => window.clearInterval(timer);
   }, [recording]);
+
+  // 切换标签页或离开页面时释放麦克风与 AudioContext，避免后台持续占麦。
+  useEffect(() => () => {
+    const recorder = recorderRef.current;
+    if (!recorder) return;
+    recorder.processor.disconnect();
+    recorder.stream.getTracks().forEach((track) => track.stop());
+    void recorder.context.close().catch(() => undefined);
+    recorderRef.current = null;
+  }, []);
 
   async function prepare(selected: File) {
     setMessage("正在分析并裁剪首尾静音…");
@@ -127,17 +138,17 @@ export function ClonePanel({ onCreated }: { onCreated: (id?: string) => void }) 
     <section className="clone-builder" aria-labelledby="clone-title">
       <div className="section-heading"><div><span className="eyebrow">声音样本</span><h3 id="clone-title">创建克隆音色</h3></div><FileAudio size={21} /></div>
       <div className="clone-actions">
-        <label className="upload-button"><Upload size={17} />上传 MP3 / WAV<input type="file" accept="audio/mpeg,audio/mp3,audio/wav" onChange={(event) => event.target.files?.[0] && prepare(event.target.files[0])} /></label>
+        <label className="upload-button"><Upload size={17} />上传 MP3 / WAV<input type="file" accept="audio/mpeg,audio/mp3,audio/wav" onChange={(event) => { const selected = event.target.files?.[0]; event.target.value = ""; if (selected) void prepare(selected); }} /></label>
         <button type="button" className={recording ? "record-button recording" : "record-button"} onClick={recording ? stopRecording : startRecording}>
           {recording ? <Square size={16} /> : <Mic size={17} />}{recording ? "停止录音" : "直接录音"}
         </button>
         {recording && <><span className="record-timer" role="timer" aria-label="录音时长">{Math.floor(recordSeconds / 60)}:{String(recordSeconds % 60).padStart(2, "0")}</span><button type="button" className="record-cancel" onClick={cancelRecording}><X size={14} />取消录音</button></>}
       </div>
-      {file && <div className="sample-preview"><CheckCircle2 size={18} /><div><strong>{file.name}</strong><span>{duration.toFixed(1)} 秒 · {(file.size / 1024 / 1024).toFixed(2)} MB · 已裁剪静音</span></div>{sampleUrl && <audio controls src={sampleUrl} />}</div>}
+      {file && <div className="sample-preview"><CheckCircle2 size={18} /><div><strong>{file.name}</strong><span>{duration.toFixed(1)} 秒 · {(file.size / 1024 / 1024).toFixed(2)} MB · 已裁剪静音</span></div>{sampleUrl && <AudioPlayer compact src={sampleUrl} label="样本试听" />}</div>}
       <div className="field-grid two"><label>音色名称<input value={name} onChange={(e) => setName(e.target.value)} placeholder="例如：我的旁白声" /></label><label>使用备注<input value={description} onChange={(e) => setDescription(e.target.value)} placeholder="适合纪录片与长文朗读" /></label></div>
       <label className="clone-preview-text">试听文案<input value={previewText} onChange={(e) => setPreviewText(e.target.value)} /></label>
       <label className="consent"><input type="checkbox" checked={consent} onChange={(e) => setConsent(e.target.checked)} /><span>我确认已获得声音本人明确授权，并仅将样本用于合法用途。</span></label>
-      <div className="form-footer"><span className="helper-text" role="status">{message}</span><div className="form-actions"><InlineAudioPreview disabled={!file || !consent || !previewText || busy} request={() => { const form = new FormData(); if (file) form.set("file", file); form.set("text", previewText); return fetch("/api/voices/clone/preview", { method: "POST", body: form }); }} /><button className="button secondary" type="button" disabled={busy || saveLocked} onClick={submit}>{busy ? "正在保存" : saveLocked ? "保存成功" : "保存到音色库"}</button></div></div>
+      <div className="form-footer"><span className="helper-text" role="status">{message}</span><div className="form-actions"><InlineAudioPreview cacheKey={`${file?.name || ""}:${file?.size || 0}:${file?.lastModified || 0}:${previewText}`} disabled={!file || !consent || !previewText.trim() || busy} request={(signal) => { const form = new FormData(); if (file) form.set("file", file); form.set("text", previewText); return fetch("/api/voices/clone/preview", { method: "POST", body: form, signal }); }} /><button className="button secondary" type="button" disabled={busy || saveLocked} onClick={submit}>{busy ? "正在保存" : saveLocked ? "保存成功" : "保存到音色库"}</button></div></div>
       {feedback && <div className={`feedback-toast ${feedback.tone}`} role="status" aria-live="polite">{feedback.text}</div>}
     </section>
   );

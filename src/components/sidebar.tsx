@@ -22,7 +22,7 @@ export function Sidebar() {
       </Link>
       <nav className="main-nav" aria-label="主导航">
         {links.map(({ href, label, icon: Icon }) => (
-          <Link key={href} href={href} className={pathname === href ? "active" : ""}>
+          <Link key={href} href={href} className={pathname === href ? "active" : ""} aria-current={pathname === href ? "page" : undefined} title={label}>
             <Icon size={18} strokeWidth={1.8} /><span>{label}</span>
           </Link>
         ))}

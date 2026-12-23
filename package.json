@@ -1,6 +1,6 @@
 {
   "name": "mimo-voice-studio",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "private": true,
   "scripts": {
     "dev": "next dev",
@@ -11,6 +11,7 @@
     "test": "vitest run",
     "test:watch": "vitest",
     "db:generate": "drizzle-kit generate",
+    "web:dist": "node scripts/package-web.mjs",
     "desktop:prepare": "node desktop/prepare.mjs",
     "desktop:dev": "npm run build && npm run desktop:prepare && electron desktop/main.cjs",
     "desktop:pack": "npm run build && npm run desktop:prepare && electron-builder --config electron-builder.yml --win --dir",

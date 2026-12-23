@@ -1,4 +1,4 @@
-param([switch]$AcceptLicenses)
+﻿param([switch]$AcceptLicenses)
 
 $ErrorActionPreference = 'Stop'
 $projectRoot = [System.IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..\..'))

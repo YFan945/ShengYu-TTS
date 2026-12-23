@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { Check, KeyRound, Monitor, MonitorCog, MoonStar, Palette, RotateCcw, Save, Sun, Type, X } from "lucide-react";
+import { Activity, Check, KeyRound, LoaderCircle, Monitor, MonitorCog, MoonStar, Palette, RotateCcw, Save, Sun, Type, X } from "lucide-react";
 
 type CloseBehavior = "ask" | "exit" | "background";
 type FontSize = "small" | "standard" | "large" | "extra-large";
@@ -9,6 +9,7 @@ type Theme = "iris" | "ocean" | "forest" | "amber";
 type Appearance = "auto" | "light" | "dark";
 type Settings = { closeBehavior: CloseBehavior; fontSize: FontSize; theme: Theme; appearance: Appearance };
 type Payload = { settings: Settings; connection: { apiKeyConfigured: boolean; apiBase: string } };
+type HealthResult = { configured: boolean; reachable: boolean; models: string[]; message: string };
 
 const defaults: Settings = { closeBehavior: "ask", fontSize: "standard", theme: "iris", appearance: "auto" };
 const closeOptions: Array<{ value: CloseBehavior; title: string; note: string }> = [
@@ -48,24 +49,41 @@ function SettingsSkeleton() {
 
 export function SettingsClient() {
   const [settings, setSettings] = useState<Settings>(defaults);
+  const [savedSettings, setSavedSettings] = useState<Settings>(defaults);
   const [apiKeyConfigured, setApiKeyConfigured] = useState(false);
   const [apiKey, setApiKey] = useState("");
   const [apiBase, setApiBase] = useState("https://api.xiaomimimo.com/v1");
+  const [savedApiBase, setSavedApiBase] = useState("https://api.xiaomimimo.com/v1");
   const [clearApiKey, setClearApiKey] = useState(false);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
+  const [testing, setTesting] = useState(false);
+  const [healthResult, setHealthResult] = useState<HealthResult | null>(null);
   const [message, setMessage] = useState("");
 
   useEffect(() => {
-    fetch("/api/settings").then(async (response) => {
+    fetch("/api/settings", { cache: "no-store" }).then(async (response) => {
       if (!response.ok) throw new Error("设置暂时无法读取");
       const body = await response.json() as Payload;
       setSettings(body.settings);
+      setSavedSettings(body.settings);
       setApiKeyConfigured(body.connection.apiKeyConfigured);
       setApiBase(body.connection.apiBase);
+      setSavedApiBase(body.connection.apiBase);
       broadcast(body.settings);
     }).catch((error) => setMessage(error instanceof Error ? error.message : "设置暂时无法读取")).finally(() => setLoading(false));
   }, []);
+
+  const hasUnsavedChanges =
+    !loading && (
+      settings.closeBehavior !== savedSettings.closeBehavior ||
+      settings.fontSize !== savedSettings.fontSize ||
+      settings.theme !== savedSettings.theme ||
+      settings.appearance !== savedSettings.appearance ||
+      apiBase.trim() !== savedApiBase.trim() ||
+      Boolean(apiKey.trim()) ||
+      clearApiKey
+    );
 
   function change(next: Partial<Settings>) {
     setSettings((current) => {
@@ -73,6 +91,19 @@ export function SettingsClient() {
       broadcast(value);
       return value;
     });
+  }
+
+  async function testConnection() {
+    setTesting(true);
+    try {
+      const response = await fetch("/api/health/mimo", { cache: "no-store" });
+      if (!response.ok) throw new Error("连接检查失败");
+      setHealthResult(await response.json() as HealthResult);
+    } catch (error) {
+      setHealthResult({ configured: apiKeyConfigured, reachable: false, models: [], message: error instanceof Error ? error.message : "连接检查失败" });
+    } finally {
+      setTesting(false);
+    }
   }
 
   async function save() {
@@ -86,9 +117,13 @@ export function SettingsClient() {
       });
       const body = await response.json();
       if (!response.ok) throw new Error(body.error || "设置保存失败");
+      setSavedSettings(body.settings);
       setApiKeyConfigured(body.connection.apiKeyConfigured);
+      setSavedApiBase(body.connection.apiBase);
+      setApiBase(body.connection.apiBase);
       setApiKey("");
       setClearApiKey(false);
+      setHealthResult(null);
       broadcast(body.settings);
       setMessage("设置已保存并立即生效");
     } catch (error) {
@@ -112,8 +147,8 @@ export function SettingsClient() {
         </div>
         <div className="settings-header-actions">
           <div className="settings-local-note"><MonitorCog size={17} /><span><strong>本机设置</strong><small>数据不会同步到云端</small></span></div>
-          <button className="button primary settings-header-save" type="button" aria-label="保存设置" onClick={save} disabled={loading || saving}><Save size={17} /><span>{saving ? "正在保存" : "保存设置"}</span></button>
-          <p role="status">{loading ? "正在读取本机设置" : message}</p>
+          <button className="button primary settings-header-save" type="button" aria-label="保存设置" onClick={save} disabled={loading || saving}><Save size={17} /><span>{saving ? "正在保存" : hasUnsavedChanges ? "保存更改" : "保存设置"}</span></button>
+          <p role="status" aria-live="polite">{loading ? "正在读取本机设置" : message || (hasUnsavedChanges ? "有尚未保存的更改" : "")}</p>
         </div>
       </header>
 
@@ -185,7 +220,16 @@ export function SettingsClient() {
               <div><h2>MiMo 连接</h2><p>访问凭据只写入本机配置，已有 Key 不会回显。</p></div>
             </div>
             <div className="connection-form">
-              <div className={apiKeyConfigured ? "connection-state connected" : "connection-state"}><i />{apiKeyConfigured ? "API Key 已配置" : "尚未配置 API Key"}</div>
+              <div className="connection-status-row">
+                <div className={apiKeyConfigured ? "connection-state connected" : "connection-state"}><i />{apiKeyConfigured ? "API Key 已配置" : "尚未配置 API Key"}</div>
+                <button type="button" className="button ghost connection-test-btn" onClick={() => void testConnection()} disabled={testing || saving}>{testing ? <LoaderCircle size={15} className="spin" /> : <Activity size={15} />}{testing ? "正在测试…" : "测试当前连接"}</button>
+              </div>
+              {healthResult && (
+                <div className={`connection-probe ${healthResult.reachable ? "ok" : "fail"}`} role="status">
+                  <strong>{healthResult.message}</strong>
+                  {healthResult.models.length > 0 && <span className="connection-models">{healthResult.models.map((m) => <em key={m}>{m}</em>)}</span>}
+                </div>
+              )}
               <div className="connection-fields">
                 <label>MiMo API Key<input type="password" autoComplete="off" value={apiKey} onChange={(event) => { setApiKey(event.target.value); setClearApiKey(false); }} placeholder={apiKeyConfigured ? "输入新 Key 可替换当前配置" : "输入 MIMO_API_KEY"} /></label>
                 <label>API Base URL<input value={apiBase} onChange={(event) => setApiBase(event.target.value)} spellCheck={false} /></label>

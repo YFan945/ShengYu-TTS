@@ -5,9 +5,10 @@ import { voiceAssets } from "@/lib/db/schema";
 import { toVoiceDto } from "@/lib/voice-store";
 
 export const runtime = "nodejs";
+export const dynamic = "force-dynamic";
 
 export async function GET() {
   const rows = await db.select().from(voiceAssets).orderBy(desc(voiceAssets.createdAt));
-  // 音色列表变化不频繁，短缓存可减少页面切换时的重复拉取。
-  return NextResponse.json(rows.map(toVoiceDto), { headers: { "Cache-Control": "private, max-age=15" } });
+  // 收藏、编辑、删除或新建音色后会立即刷新列表，禁用客户端陈旧缓存避免状态回弹。
+  return NextResponse.json(rows.map(toVoiceDto), { headers: { "Cache-Control": "no-store" } });
 }

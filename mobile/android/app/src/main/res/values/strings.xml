@@ -158,6 +158,10 @@
     <string name="settings_description">调整工作室的运行方式、显示效果和模型连接。</string>
     <string name="settings_appearance_title">外观</string>
     <string name="settings_appearance_hint">选项会即时预览，保存后应用到所有页面。</string>
+    <string name="settings_color_scheme">界面配色</string>
+    <string name="appearance_auto">跟随系统 · 随系统深浅色自动切换</string>
+    <string name="appearance_light">浅色 · 始终使用浅色界面</string>
+    <string name="appearance_dark">深色 · 始终使用深色界面</string>
     <string name="settings_font_size">界面字号</string>
     <string name="font_small">14px · 紧凑</string>
     <string name="font_standard">16px · 标准</string>
@@ -172,8 +176,11 @@
     <string name="settings_api_hint">访问凭据只写入本机配置，已有 Key 不会回显。</string>
     <string name="settings_change_api">修改 API 配置</string>
     <string name="settings_test_api">保存并测试连接</string>
+    <string name="settings_test_connection">测试当前连接</string>
+    <string name="copy_script">复制文本</string>
+    <string name="use_voice_again">用此音色创作</string>
     <string name="settings_about_title">关于</string>
-    <string name="settings_version_default">版本 0.2.0</string>
+    <string name="settings_version_default">版本 0.3.0</string>
     <string name="play_original_sample">播放克隆原始录音</string>
     <string name="edit_voice">修改</string>
     <string name="settings_reset_visuals">恢复默认</string>
@@ -213,4 +220,16 @@
     <string name="studio_regenerate">重新生成</string>
     <string name="studio_regenerate_hint">用相同音色与文本再生成一次</string>
     <string name="ab_close">关闭对比</string>
+    <string name="project_new">新建</string>
+    <string name="project_delete">删除项目</string>
+    <string name="script_mode_single">单段文本</string>
+    <string name="script_mode_segments">多段脚本</string>
+    <string name="segments_split">按空行拆分</string>
+    <string name="segments_add">添加段落</string>
+    <string name="segments_generate_all">生成未完成</string>
+    <string name="segments_merge">一键拼接导出</string>
+    <string name="segments_empty">还没有分段脚本\n点击“按空行拆分”或“添加段落”，可为每段指定不同音色与指令并一键拼接。</string>
+    <string name="clear_inline_tags">清除标签</string>
+    <string name="history_bulk_export_zip">批量下载 ZIP</string>
+    <string name="history_all_projects">全部项目</string>
 </resources>

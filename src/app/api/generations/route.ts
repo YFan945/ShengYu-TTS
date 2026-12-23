@@ -32,7 +32,7 @@ export async function GET(request: Request) {
 }
 
 export async function POST(request: Request) {
-  const parsed = synthesisRequestSchema.safeParse(await request.json());
+  const parsed = synthesisRequestSchema.safeParse(await request.json().catch(() => null));
   if (!parsed.success) return NextResponse.json({ error: parsed.error.issues[0]?.message || "生成参数无效" }, { status: 400 });
   const voice = await getVoice(parsed.data.voiceAssetId);
   if (!voice) return NextResponse.json({ error: "所选音色不存在或已删除" }, { status: 404 });
@@ -43,7 +43,7 @@ export async function POST(request: Request) {
   const startedAt = Date.now();
   let release: (() => void) | null = null;
   try {
-    release = await generationQueue.acquire();
+    release = await generationQueue.acquire(120_000, request.signal);
     await updateGeneration(id, { status: "running" });
     const cloneVoice = input.mode === "clone" ? await resolveCloneVoice(input.voiceAssetId) : undefined;
     const result = await generateSpeech(input, cloneVoice, request.signal);

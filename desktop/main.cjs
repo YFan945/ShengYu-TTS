@@ -1,4 +1,4 @@
-const { app, BrowserWindow, Menu, Tray, dialog, nativeImage, shell } = require("electron");
+const { app, BrowserWindow, Menu, Tray, dialog, nativeImage, nativeTheme, shell } = require("electron");
 const { spawn } = require("node:child_process");
 const { createServer } = require("node:net");
 const { existsSync, mkdirSync, readFileSync, writeFileSync, appendFileSync } = require("node:fs");
@@ -24,7 +24,7 @@ function configureUserDataPath() {
   try {
     mkdirSync(configuredPath, { recursive: true });
     app.setPath("userData", configuredPath);
-  } catch (error) {
+  } catch {
     // 如果创建失败，尝试使用默认位置
     const fallbackPath = path.join(process.env.APPDATA || app.getPath("appData"), "ShengYuVoiceStudio");
     if (configuredPath !== fallbackPath) {
@@ -239,13 +239,15 @@ async function createWindow() {
   const configFile = loadLocalConfiguration();
   const url = await startLocalServer();
   Menu.setApplicationMenu(null);
+  const appearance = readDesktopSettings().appearance || "auto";
+  const initialDark = appearance === "dark" || (appearance !== "light" && nativeTheme.shouldUseDarkColors);
   mainWindow = new BrowserWindow({
     width: 1440,
     height: 920,
     minWidth: 390,
     minHeight: 680,
     show: false,
-    backgroundColor: "#F6F7FB",
+    backgroundColor: initialDark ? "#14161C" : "#F6F7FB",
     title: "ShengYu Voice Studio",
     icon: path.join(__dirname, "build", "icon.png"),
     webPreferences: {

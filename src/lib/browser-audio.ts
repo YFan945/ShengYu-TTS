@@ -15,12 +15,26 @@ export async function normalizeAudioFile(file: File): Promise<{ file: File; dura
   const context = new AudioContext();
   try {
     const decoded = await context.decodeAudioData(await file.arrayBuffer());
-    const source = decoded.getChannelData(0);
+    const channelCount = decoded.numberOfChannels;
+    let source: Float32Array;
+    if (channelCount <= 1) {
+      source = decoded.getChannelData(0);
+    } else {
+      // 多声道混音为单声道，避免只取左声道导致单边人声丢失。
+      source = new Float32Array(decoded.length);
+      for (let ch = 0; ch < channelCount; ch += 1) {
+        const channel = decoded.getChannelData(ch);
+        for (let i = 0; i < decoded.length; i += 1) source[i] += channel[i] / channelCount;
+      }
+    }
     const threshold = 0.008;
     let start = 0;
     let end = source.length;
     while (start < end && Math.abs(source[start]) < threshold) start += 1;
     while (end > start && Math.abs(source[end - 1]) < threshold) end -= 1;
+    if (start >= end) {
+      throw new Error("未检测到有效人声，请检查录音音量或更换音频样本");
+    }
     const padding = Math.floor(decoded.sampleRate * 0.08);
     start = Math.max(0, start - padding);
     end = Math.min(source.length, end + padding);
@@ -71,17 +85,45 @@ export async function stopActiveAudio() {
   }
 }
 
-export function playPcm16Chunk(base64: string, state: { context?: AudioContext; nextTime: number }) {
+export type PcmPlaybackState = {
+  context?: AudioContext;
+  nextTime: number;
+  carryByte?: number | null;
+};
+
+export function playPcm16Chunk(base64: string, state: PcmPlaybackState) {
   const context = state.context || new AudioContext({ sampleRate: 24000 });
   state.context = context;
+  if (context.state === "suspended") void context.resume();
+
   const raw = atob(base64);
-  const samples = new Float32Array(raw.length / 2);
-  for (let i = 0; i < samples.length; i += 1) {
-    const low = raw.charCodeAt(i * 2);
-    const high = raw.charCodeAt(i * 2 + 1);
+  const hasCarry = state.carryByte !== undefined && state.carryByte !== null;
+  const totalBytes = raw.length + (hasCarry ? 1 : 0);
+  const sampleCount = Math.floor(totalBytes / 2);
+  if (!sampleCount) {
+    if (totalBytes === 1) state.carryByte = hasCarry ? state.carryByte : raw.charCodeAt(0);
+    return;
+  }
+
+  const samples = new Float32Array(sampleCount);
+  let byteIndex = 0;
+  const readByte = () => {
+    if (hasCarry && byteIndex === 0) {
+      byteIndex = 1;
+      return state.carryByte as number;
+    }
+    const rawOffset = hasCarry ? byteIndex - 1 : byteIndex;
+    byteIndex += 1;
+    return raw.charCodeAt(rawOffset);
+  };
+  for (let i = 0; i < sampleCount; i += 1) {
+    const low = readByte();
+    const high = readByte();
     const signed = (high << 8) | low;
     samples[i] = (signed > 32767 ? signed - 65536 : signed) / 32768;
   }
+  state.carryByte = totalBytes % 2 === 1 ? raw.charCodeAt(raw.length - 1) : null;
+
   const audioBuffer = context.createBuffer(1, samples.length, 24000);
   audioBuffer.copyToChannel(samples, 0);
   const source = context.createBufferSource();
@@ -92,9 +134,15 @@ export function playPcm16Chunk(base64: string, state: { context?: AudioContext; 
   state.nextTime += audioBuffer.duration;
 }
 
-export async function stopPcmPlayback(state: { context?: AudioContext; nextTime: number }) {
+export function remainingPcmPlaybackMs(state: PcmPlaybackState): number {
+  if (!state.context || state.context.state === "closed") return 0;
+  return Math.max(0, Math.ceil((state.nextTime - state.context.currentTime) * 1000));
+}
+
+export async function stopPcmPlayback(state: PcmPlaybackState) {
   const context = state.context;
   state.context = undefined;
   state.nextTime = 0;
+  state.carryByte = null;
   if (context && context.state !== "closed") await context.close();
 }

@@ -20,13 +20,23 @@ export async function PATCH(request: Request, { params }: { params: Promise<{ id
   const body = parsed.data;
   const current = (await db.select().from(voiceAssets).where(eq(voiceAssets.id, id)).limit(1))[0];
   if (!current) return NextResponse.json({ error: "音色不存在" }, { status: 404 });
-  const values: { favorite?: boolean; name?: string; description?: string; updatedAt?: number } = {};
+  const values: { favorite?: boolean; name?: string; description?: string; previewAudioPath?: string | null; updatedAt?: number } = {};
+  let stalePreviewPath: string | null = null;
   if (typeof body.favorite === "boolean") values.favorite = body.favorite;
   if (typeof body.name === "string" && body.name.trim() && !current.protected) values.name = body.name.trim().slice(0, 80);
-  if (typeof body.description === "string" && !current.protected) values.description = body.description.trim().slice(0, 800);
+  if (typeof body.description === "string" && !current.protected) {
+    const nextDescription = body.description.trim().slice(0, 800);
+    values.description = nextDescription;
+    // 设计音色修改描述后，旧的固定试听缓存已不再匹配，需立即失效并清理。
+    if (current.kind === "design" && nextDescription !== current.description && current.previewAudioPath) {
+      values.previewAudioPath = null;
+      stalePreviewPath = current.previewAudioPath;
+    }
+  }
   if (!Object.keys(values).length) return NextResponse.json({ error: "没有可更新的字段" }, { status: 400 });
   values.updatedAt = Date.now();
   await db.update(voiceAssets).set(values).where(eq(voiceAssets.id, id));
+  if (stalePreviewPath) await deleteDataFile(stalePreviewPath);
   return NextResponse.json({ ok: true });
 }
 

@@ -34,6 +34,7 @@ import android.widget.CheckBox;
 import android.widget.EditText;
 import android.widget.ProgressBar;
 import android.widget.RadioGroup;
+import android.widget.SeekBar;
 import android.widget.Spinner;
 import android.widget.TextView;
 import android.widget.Toast;
@@ -80,8 +81,24 @@ public class MainActivity extends Activity {
     private static final int IMPORT_BACKUP_REQUEST = 44;
     private static final int RECORD_AUDIO_REQUEST = 45;
     private static final int EXPORT_AUDIO_REQUEST = 46;
+    private static final int EXPORT_SELECTED_ZIP_REQUEST = 47;
     private static final String DEFAULT_BASE = "https://api.xiaomimimo.com/v1";
     private static final int MAX_CLONE_BASE64_BYTES = 10 * 1024 * 1024;
+    private static final float[] PLAYBACK_SPEEDS = {1.0f, 1.25f, 1.5f, 2.0f, 0.75f};
+    private static final String[][] DIRECTOR_PRESETS = {
+        {"深夜电台", "温暖、松弛，像在傍晚的电台里与一位老朋友说话；语速稍慢，句尾自然收住。"},
+        {"活力短视频", "节奏明快、有感染力，吐字清晰干脆，开头略微上扬吸引注意力。"},
+        {"纪录片旁白", "沉稳克制、留白充分，语气客观可信，像在娓娓道来一段真实故事。"},
+        {"温柔有声书", "柔和亲切，情绪随文本自然起伏，在句号和转折处轻微停顿。"},
+        {"冷静科普", "理性清晰、逻辑感强，重音落在关键概念上，语速均匀稳定。"},
+        {"轻松对话", "像朋友面对面聊天一样自然随性，带一点轻快笑意和口语节奏。"},
+    };
+    private static final int[] PAUSE_OPTIONS = {0, 200, 300, 500, 800, 1200};
+
+    private static final class ScriptSegment {
+        String id = "", voiceAssetId = "", direction = "", text = "", generationId = "", audioUri = "";
+        int pauseMs = 300;
+    }
 
     private final ExecutorService executor = Executors.newSingleThreadExecutor();
     private SecurePreferences securePreferences;
@@ -146,12 +163,31 @@ public class MainActivity extends Activity {
     private List<VoiceCatalog.VoiceOption> allVoiceOptions = new ArrayList<>();
     private List<VoiceCatalog.VoiceOption> filteredVoiceOptions = new ArrayList<>();
     private VoiceCatalog.VoiceOption selectedVoiceOption;
+    private List<MobileStore.Project> allProjects = new ArrayList<>();
     private MobileStore.Project currentProject;
+    private boolean updatingProjectSpinner;
+    private Spinner projectSpinner;
+    private Button projectNewButton, projectDeleteButton;
+    private RadioGroup scriptModeGroup;
+    private View segmentsPanel, directorPresetsScroll;
+    private LinearLayout segmentsContainer, directorPresetsContainer;
+    private TextView segmentsEmpty;
+    private Spinner segmentsPauseSpinner;
+    private Button segmentsSplitButton, segmentsAddButton, segmentsGenerateAllButton, segmentsMergeButton;
+    private final List<ScriptSegment> scriptSegments = new ArrayList<>();
+    private int defaultSegmentPauseMs = 300;
+    private View playerBar;
+    private Button playerBarPlayPause, playerBarSpeed, playerBarClose;
+    private SeekBar playerBarSeekbar;
+    private TextView playerBarTime;
+    private int playbackSpeedIndex = 0;
+    private boolean seekingPlayerBar;
     private final Set<String> comparisonIds = new LinkedHashSet<>();
     private final Handler handler = new Handler(Looper.getMainLooper());
     private Runnable pendingProjectSave;
-    private String pendingFontSize="standard",pendingTheme="iris";
+    private String pendingFontSize="standard",pendingTheme="iris",pendingAppearance="auto";
     private boolean updatingSettingsControls;
+    private boolean voiceSpinnerInitialized;
 
     // 新增页面视图
     private ScrollView libraryScroll;
@@ -164,8 +200,10 @@ public class MainActivity extends Activity {
     private TextView historyPageTitle,historyPageDescription;
     private EditText historySearch;
     private RadioGroup historyViewGroup;
-    private Spinner historyModeFilter,historySourceFilter,historyStatusFilter;
-    private Button historyDateButton,historyClearDateButton,historyBulkTrash,historyBulkRestore,historyBulkPurge;
+    private Spinner historyProjectFilter,historyModeFilter,historySourceFilter,historyStatusFilter;
+    private Button historyDateButton,historyClearDateButton,historyBulkExport,historyBulkTrash,historyBulkRestore,historyBulkPurge;
+    private List<MobileStore.Project> historyProjectsList = new ArrayList<>();
+    private List<MobileStore.Generation> pendingBulkExportItems = new ArrayList<>();
     private CheckBox historySelectAll;
     private TextView historySelectedCount;
     private long historyDateFrom,historyDateTo;
@@ -176,9 +214,12 @@ public class MainActivity extends Activity {
     private TextView workspaceLastBackup;
     private Button openWorkspaceButton;
     private ScrollView settingsScroll;
+    private RadioGroup appearanceGroup;
     private RadioGroup fontSizeGroup;
     private RadioGroup themeGroup;
     private TextView settingsApiStatus;
+    private Button settingsTestConnectionButton;
+    private TextView settingsConnectionProbe;
     private EditText settingsApiBase;
     private EditText settingsApiKeyInput;
     private CheckBox settingsClearApi;
@@ -209,16 +250,41 @@ public class MainActivity extends Activity {
     private int historyStatusFilterPosition = 0;
 
     @Override
+    protected void attachBaseContext(android.content.Context newBase) {
+        SharedPreferences prefs = newBase.getSharedPreferences("shengyu_settings", MODE_PRIVATE);
+        String appearance = prefs.getString("appearance", "auto");
+        if ("dark".equals(appearance) || "light".equals(appearance)) {
+            android.content.res.Configuration config = new android.content.res.Configuration(newBase.getResources().getConfiguration());
+            int nightBit = "dark".equals(appearance)
+                ? android.content.res.Configuration.UI_MODE_NIGHT_YES
+                : android.content.res.Configuration.UI_MODE_NIGHT_NO;
+            config.uiMode = (config.uiMode & ~android.content.res.Configuration.UI_MODE_NIGHT_MASK) | nightBit;
+            super.attachBaseContext(newBase.createConfigurationContext(config));
+            return;
+        }
+        super.attachBaseContext(newBase);
+    }
+
+    @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         setContentView(R.layout.activity_main);
         applySystemBarInsets();
         securePreferences = new SecurePreferences(getSharedPreferences("shengyu_secure", MODE_PRIVATE));
         mobileStore = new MobileStore(this);
-        pendingFontSize=getPreferencesStore().getString("font_size","standard");pendingTheme=getPreferencesStore().getString("theme","iris");
+        pendingFontSize=getPreferencesStore().getString("font_size","standard");
+        pendingTheme=getPreferencesStore().getString("theme","iris");
+        pendingAppearance=getPreferencesStore().getString("appearance","auto");
         bindViews();
         configureControls();
         loadSettings();
+        if (getPreferencesStore().getBoolean("reopen_settings_page", false)) {
+            getPreferencesStore().edit().remove("reopen_settings_page").apply();
+            if (studioScreen.getVisibility() == View.VISIBLE) {
+                switchPage(settingsScroll, (Button) findViewById(R.id.open_settings_button));
+                loadSettingsPage();
+            }
+        }
     }
 
     private void applySystemBarInsets() {
@@ -258,6 +324,26 @@ public class MainActivity extends Activity {
         baseUrlInput = findViewById(R.id.base_url_input);
         textInput = findViewById(R.id.text_input);
         projectTitleInput = findViewById(R.id.project_title_input);
+        projectSpinner = findViewById(R.id.project_spinner);
+        projectNewButton = findViewById(R.id.project_new_button);
+        projectDeleteButton = findViewById(R.id.project_delete_button);
+        scriptModeGroup = findViewById(R.id.script_mode_group);
+        segmentsPanel = findViewById(R.id.segments_panel);
+        segmentsContainer = findViewById(R.id.segments_container);
+        segmentsEmpty = findViewById(R.id.segments_empty);
+        segmentsPauseSpinner = findViewById(R.id.segments_pause_spinner);
+        segmentsSplitButton = findViewById(R.id.segments_split_button);
+        segmentsAddButton = findViewById(R.id.segments_add_button);
+        segmentsGenerateAllButton = findViewById(R.id.segments_generate_all_button);
+        segmentsMergeButton = findViewById(R.id.segments_merge_button);
+        directorPresetsScroll = findViewById(R.id.director_presets_scroll);
+        directorPresetsContainer = findViewById(R.id.director_presets_container);
+        playerBar = findViewById(R.id.player_bar);
+        playerBarPlayPause = findViewById(R.id.player_bar_play_pause);
+        playerBarSeekbar = findViewById(R.id.player_bar_seekbar);
+        playerBarTime = findViewById(R.id.player_bar_time);
+        playerBarSpeed = findViewById(R.id.player_bar_speed);
+        playerBarClose = findViewById(R.id.player_bar_close);
         directionInput = findViewById(R.id.direction_input);
         descriptionInput = findViewById(R.id.description_input);
         voiceSpinner = findViewById(R.id.voice_spinner);
@@ -315,17 +401,21 @@ public class MainActivity extends Activity {
         historyPageTitle=findViewById(R.id.history_page_title);historyPageDescription=findViewById(R.id.history_page_description);
         historySearch = findViewById(R.id.history_search);
         historyViewGroup = findViewById(R.id.history_view_group);
+        historyProjectFilter=findViewById(R.id.history_project_filter);
         historyModeFilter=findViewById(R.id.history_mode_filter);historySourceFilter=findViewById(R.id.history_source_filter);historyStatusFilter=findViewById(R.id.history_status_filter);
-        historyDateButton=findViewById(R.id.history_date_button);historyClearDateButton=findViewById(R.id.history_clear_date_button);historyBulkTrash=findViewById(R.id.history_bulk_trash);historyBulkRestore=findViewById(R.id.history_bulk_restore);historyBulkPurge=findViewById(R.id.history_bulk_purge);
+        historyDateButton=findViewById(R.id.history_date_button);historyClearDateButton=findViewById(R.id.history_clear_date_button);historyBulkExport=findViewById(R.id.history_bulk_export);historyBulkTrash=findViewById(R.id.history_bulk_trash);historyBulkRestore=findViewById(R.id.history_bulk_restore);historyBulkPurge=findViewById(R.id.history_bulk_purge);
         historySelectAll=findViewById(R.id.history_select_all);historySelectedCount=findViewById(R.id.history_selected_count);
         workspaceScroll = findViewById(R.id.workspace_scroll);
         workspaceStatsText = findViewById(R.id.workspace_stats);
         workspaceLastBackup=findViewById(R.id.workspace_last_backup);
         openWorkspaceButton = findViewById(R.id.open_workspace_button);
         settingsScroll = findViewById(R.id.settings_scroll);
+        appearanceGroup = findViewById(R.id.appearance_group);
         fontSizeGroup = findViewById(R.id.font_size_group);
         themeGroup = findViewById(R.id.theme_group);
         settingsApiStatus = findViewById(R.id.settings_api_status);
+        settingsTestConnectionButton = findViewById(R.id.settings_test_connection_button);
+        settingsConnectionProbe = findViewById(R.id.settings_connection_probe);
         settingsApiBase = findViewById(R.id.settings_api_base);
         settingsApiKeyInput = findViewById(R.id.settings_api_key_input);
         settingsClearApi=findViewById(R.id.settings_clear_api);
@@ -343,6 +433,7 @@ public class MainActivity extends Activity {
         studioLanguageFilter.setAdapter(new ArrayAdapter<>(this,android.R.layout.simple_spinner_dropdown_item,new String[]{"全部语言","中文","English"}));
         studioGenderFilter.setAdapter(new ArrayAdapter<>(this,android.R.layout.simple_spinner_dropdown_item,new String[]{"全部声线","女声","男声","中性"}));
         modeGroup.setOnCheckedChangeListener((group, checkedId) -> {updateMode(checkedId);int primary=themePrimaryColor();styleModeTabs(primary,themeSoftColor(primary));});
+        healthStatus.setOnClickListener(view -> checkMimoHealth());
         saveTestButton.setOnClickListener(view -> saveAndEnterStudio());
         clearKeyButton.setOnClickListener(view -> clearApiKey());
         
@@ -411,10 +502,80 @@ public class MainActivity extends Activity {
         historyStatusFilter.setAdapter(new ArrayAdapter<>(this,android.R.layout.simple_spinner_dropdown_item,new String[]{"全部状态","已完成","失败","生成中"}));
         android.widget.AdapterView.OnItemSelectedListener historyFilterListener=new android.widget.AdapterView.OnItemSelectedListener(){@Override public void onItemSelected(android.widget.AdapterView<?> parent,View view,int position,long id){selectedHistoryIds.clear();loadHistoryPage();}@Override public void onNothingSelected(android.widget.AdapterView<?> parent){}};
         historyModeFilter.setOnItemSelectedListener(historyFilterListener);historySourceFilter.setOnItemSelectedListener(historyFilterListener);historyStatusFilter.setOnItemSelectedListener(historyFilterListener);
+        historyProjectFilter.setOnItemSelectedListener(historyFilterListener);
         historyDateButton.setOnClickListener(view->chooseHistoryDate());
         historyClearDateButton.setOnClickListener(view->{historyDateFrom=0;historyDateTo=0;historyDateButton.setText(R.string.history_all_dates);historyClearDateButton.setVisibility(View.GONE);selectedHistoryIds.clear();loadHistoryPage();});
         historySelectAll.setOnCheckedChangeListener((button,checked)->{if(updatingHistorySelection)return;selectedHistoryIds.clear();if(checked)for(MobileStore.Generation item:filteredHistory())selectedHistoryIds.add(item.id);loadHistoryPage();});
+        historyBulkExport.setOnClickListener(view->exportSelectedHistoryZip());
         historyBulkTrash.setOnClickListener(view->bulkHistoryAction("trash"));historyBulkRestore.setOnClickListener(view->bulkHistoryAction("restore"));historyBulkPurge.setOnClickListener(view->bulkHistoryAction("purge"));
+
+        // 多项目管理与单段/多段模式
+        projectSpinner.setOnItemSelectedListener(new android.widget.AdapterView.OnItemSelectedListener(){
+            @Override public void onItemSelected(android.widget.AdapterView<?> parent,View view,int position,long id){
+                if(updatingProjectSpinner||position<0||position>=allProjects.size())return;
+                MobileStore.Project target=allProjects.get(position);
+                if(currentProject==null||!target.id.equals(currentProject.id))switchToProject(target);
+            }
+            @Override public void onNothingSelected(android.widget.AdapterView<?> parent){}
+        });
+        projectNewButton.setOnClickListener(view->createNewProject());
+        projectDeleteButton.setOnClickListener(view->confirmDeleteCurrentProject());
+        scriptModeGroup.setOnCheckedChangeListener((group,checkedId)->updateScriptModeVisibility());
+        segmentsPauseSpinner.setAdapter(new ArrayAdapter<>(this,android.R.layout.simple_spinner_dropdown_item,new String[]{"段间停顿：无停顿","段间停顿：200 ms","段间停顿：300 ms","段间停顿：500 ms","段间停顿：800 ms","段间停顿：1200 ms"}));
+        segmentsPauseSpinner.setSelection(2);
+        segmentsPauseSpinner.setOnItemSelectedListener(new android.widget.AdapterView.OnItemSelectedListener(){
+            @Override public void onItemSelected(android.widget.AdapterView<?> parent,View view,int position,long id){
+                if(position>=0&&position<PAUSE_OPTIONS.length){
+                    defaultSegmentPauseMs=PAUSE_OPTIONS[position];
+                    for(ScriptSegment seg:scriptSegments)seg.pauseMs=defaultSegmentPauseMs;
+                    scheduleProjectSave();
+                }
+            }
+            @Override public void onNothingSelected(android.widget.AdapterView<?> parent){}
+        });
+        segmentsSplitButton.setOnClickListener(view->splitScriptToSegments());
+        segmentsAddButton.setOnClickListener(view->addScriptSegment());
+        segmentsGenerateAllButton.setOnClickListener(view->generateAllPendingSegments());
+        segmentsMergeButton.setOnClickListener(view->mergeAllSegments());
+
+        // 导演指令预设模板
+        for (String[] preset : DIRECTOR_PRESETS) {
+            Button chip = new Button(this);
+            chip.setText(preset[0]);
+            chip.setTextSize(11);
+            chip.setAllCaps(false);
+            chip.setPadding(22, 6, 22, 6);
+            chip.setMinHeight(32);
+            chip.setBackgroundResource(R.drawable.button_secondary_background);
+            chip.setBackgroundTintList(null);
+            chip.setStateListAnimator(null);
+            chip.setTextColor(getColor(R.color.iris));
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+            lp.setMargins(0, 0, 8, 4);
+            chip.setLayoutParams(lp);
+            chip.setOnClickListener(v -> { directionInput.setText(preset[1]); scheduleProjectSave(); });
+            directorPresetsContainer.addView(chip);
+        }
+
+        // 统一底部进度条与倍速播放器控制
+        playerBarPlayPause.setOnClickListener(view -> togglePlayback());
+        playerBarSpeed.setOnClickListener(view -> cyclePlaybackSpeed());
+        playerBarClose.setOnClickListener(view -> releasePlayer());
+        playerBarSeekbar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+            @Override public void onProgressChanged(SeekBar seekBar, int progress, boolean fromUser) {
+                if (fromUser && player != null) {
+                    int dur = Math.max(1, player.getDuration());
+                    playerBarTime.setText(formatClock(progress) + " / " + formatClock(dur));
+                }
+            }
+            @Override public void onStartTrackingTouch(SeekBar seekBar) { seekingPlayerBar = true; }
+            @Override public void onStopTrackingTouch(SeekBar seekBar) {
+                seekingPlayerBar = false;
+                if (player != null) {
+                    try { player.seekTo(seekBar.getProgress()); } catch (Exception ignored) {}
+                }
+            }
+        });
 
         android.widget.AdapterView.OnItemSelectedListener voiceFilterListener=new android.widget.AdapterView.OnItemSelectedListener(){
             @Override public void onItemSelected(android.widget.AdapterView<?> parent,View view,int position,long id){refreshStudioVoices(null);}
@@ -423,9 +584,10 @@ public class MainActivity extends Activity {
         studioOriginFilter.setOnItemSelectedListener(voiceFilterListener); studioLanguageFilter.setOnItemSelectedListener(voiceFilterListener); studioGenderFilter.setOnItemSelectedListener(voiceFilterListener);
         studioVoiceSearch.addTextChangedListener(simpleWatcher(()->refreshStudioVoices(null)));
         voiceSpinner.setOnItemSelectedListener(new android.widget.AdapterView.OnItemSelectedListener(){
-            @Override public void onItemSelected(android.widget.AdapterView<?> parent,View view,int position,long id){if(position>=0&&position<filteredVoiceOptions.size()){selectedVoiceOption=filteredVoiceOptions.get(position);showSelectedVoice();}}
+            @Override public void onItemSelected(android.widget.AdapterView<?> parent,View view,int position,long id){if(position>=0&&position<filteredVoiceOptions.size()){VoiceCatalog.VoiceOption picked=filteredVoiceOptions.get(position);boolean changed=selectedVoiceOption!=null&&!picked.id.equals(selectedVoiceOption.id);selectedVoiceOption=picked;if(voiceSpinnerInitialized&&changed){rememberVoice(picked.id);scheduleProjectSave();}voiceSpinnerInitialized=true;showSelectedVoice();}}
             @Override public void onNothingSelected(android.widget.AdapterView<?> parent){selectedVoiceOption=null;showSelectedVoice();}
         });
+        directionInput.addTextChangedListener(simpleWatcher(this::scheduleProjectSave));
         
         // 字数统计
         textInput.addTextChangedListener(new TextWatcher() {
@@ -466,9 +628,32 @@ public class MainActivity extends Activity {
             tagButton.setOnClickListener(view -> insertTag(tag));
             if(tagRow!=null)tagRow.addView(tagButton);
         }
-        singingTagButton=new Button(this);singingTagButton.setText("♫  唱歌");singingTagButton.setTextSize(12);singingTagButton.setAllCaps(false);singingTagButton.setBackgroundResource(R.drawable.button_secondary_background);singingTagButton.setBackgroundTintList(null);singingTagButton.setStateListAnimator(null);singingTagButton.setTextColor(getColor(R.color.iris));singingTagButton.setOnClickListener(view->{String value=textInput.getText().toString();if(!value.startsWith("(唱歌)"))textInput.setText("(唱歌)"+value);});LinearLayout singingRow=new LinearLayout(this);singingRow.addView(singingTagButton,new LinearLayout.LayoutParams(0,LinearLayout.LayoutParams.WRAP_CONTENT,1f));tagsContainer.addView(singingRow);
+        singingTagButton=new Button(this);singingTagButton.setText("♫  唱歌");singingTagButton.setTextSize(12);singingTagButton.setAllCaps(false);singingTagButton.setBackgroundResource(R.drawable.button_secondary_background);singingTagButton.setBackgroundTintList(null);singingTagButton.setStateListAnimator(null);singingTagButton.setTextColor(getColor(R.color.iris));singingTagButton.setOnClickListener(view->{String value=textInput.getText().toString();if(!value.startsWith("(唱歌)"))textInput.setText("(唱歌)"+value);});
+        Button clearTagsButton=new Button(this);clearTagsButton.setText(R.string.clear_inline_tags);clearTagsButton.setTextSize(12);clearTagsButton.setAllCaps(false);clearTagsButton.setBackgroundResource(R.drawable.button_secondary_background);clearTagsButton.setBackgroundTintList(null);clearTagsButton.setStateListAnimator(null);clearTagsButton.setTextColor(getColor(R.color.error));clearTagsButton.setOnClickListener(view->clearInlineTags());
+        LinearLayout singingRow=new LinearLayout(this);
+        LinearLayout.LayoutParams singLp=new LinearLayout.LayoutParams(0,LinearLayout.LayoutParams.WRAP_CONTENT,1f);singLp.setMargins(0,0,8,0);
+        singingRow.addView(singingTagButton,singLp);
+        singingRow.addView(clearTagsButton,new LinearLayout.LayoutParams(0,LinearLayout.LayoutParams.WRAP_CONTENT,1f));
+        tagsContainer.addView(singingRow);
 
-        // 字号和主题切换
+        // 外观配色、字号和主题切换
+        appearanceGroup.setOnCheckedChangeListener((group, checkedId) -> {
+            if(updatingSettingsControls)return;
+            String appearance = "auto";
+            if (checkedId == R.id.appearance_light) appearance = "light";
+            else if (checkedId == R.id.appearance_dark) appearance = "dark";
+            if (!appearance.equals(pendingAppearance)) {
+                pendingAppearance = appearance;
+                getPreferencesStore().edit()
+                    .putString("appearance", pendingAppearance)
+                    .putString("font_size", pendingFontSize)
+                    .putString("theme", pendingTheme)
+                    .putBoolean("reopen_settings_page", true)
+                    .apply();
+                recreate();
+            }
+        });
+
         fontSizeGroup.setOnCheckedChangeListener((group, checkedId) -> {
             if(updatingSettingsControls)return;
             String fontSize = "standard";
@@ -489,15 +674,26 @@ public class MainActivity extends Activity {
             applyAppearance();
         });
 
-        // 恢复默认和保存设置
+        // 恢复默认、测试连接和保存设置
         settingsResetButton.setOnClickListener(view -> {
+            boolean appearanceChanged = !"auto".equals(pendingAppearance);
+            updatingSettingsControls = true;
+            appearanceGroup.check(R.id.appearance_auto);
             fontSizeGroup.check(R.id.font_standard);
             themeGroup.check(R.id.theme_iris);
-            pendingFontSize="standard";pendingTheme="iris";applyAppearance();
+            updatingSettingsControls = false;
+            pendingAppearance="auto";pendingFontSize="standard";pendingTheme="iris";
+            if (appearanceChanged) {
+                getPreferencesStore().edit().putString("appearance","auto").putString("font_size","standard").putString("theme","iris").putBoolean("reopen_settings_page",true).apply();
+                recreate();
+                return;
+            }
+            applyAppearance();
             Toast.makeText(this, "已恢复默认外观", Toast.LENGTH_SHORT).show();
         });
+        settingsTestConnectionButton.setOnClickListener(view -> testMimoConnection());
         settingsSaveButton.setOnClickListener(view -> {
-            String font=pendingFontSize,theme=pendingTheme;if(saveApiFromSettings(false)){getPreferencesStore().edit().putString("font_size",font).putString("theme",theme).apply();pendingFontSize=font;pendingTheme=theme;loadSettingsPage();Toast.makeText(this,"设置已保存并立即生效",Toast.LENGTH_SHORT).show();}
+            String font=pendingFontSize,theme=pendingTheme,appearance=pendingAppearance;if(saveApiFromSettings(false)){getPreferencesStore().edit().putString("font_size",font).putString("theme",theme).putString("appearance",appearance).apply();pendingFontSize=font;pendingTheme=theme;pendingAppearance=appearance;loadSettingsPage();Toast.makeText(this,"设置已保存并立即生效",Toast.LENGTH_SHORT).show();}
         });
         settingsClearApi.setOnCheckedChangeListener((button,checked)->button.setText(checked?"保存后清除当前 Key":"清除当前 Key"));
         settingsApiKeyInput.addTextChangedListener(simpleWatcher(()->{if(!settingsApiKeyInput.getText().toString().isEmpty()&&settingsClearApi.isChecked())settingsClearApi.setChecked(false);}));
@@ -522,18 +718,441 @@ public class MainActivity extends Activity {
     }
 
     private void loadProject(){
-        currentProject=mobileStore.getOrCreateProject();
-        projectTitleInput.setText(currentProject.title); textInput.setText(currentProject.script);
-        if("design".equals(currentProject.defaultMode))modeGroup.check(R.id.mode_design);else if("clone".equals(currentProject.defaultMode))modeGroup.check(R.id.mode_clone);else modeGroup.check(R.id.mode_preset);
+        allProjects = mobileStore.listProjects();
+        if (allProjects.isEmpty()) {
+            MobileStore.Project created = mobileStore.getOrCreateProject();
+            allProjects = mobileStore.listProjects();
+            currentProject = created;
+        } else {
+            currentProject = allProjects.get(0);
+        }
+        refreshProjectSpinner();
+        applyCurrentProjectToViews();
+    }
+
+    private void refreshProjectSpinner() {
+        updatingProjectSpinner = true;
+        allProjects = mobileStore.listProjects();
+        List<String> titles = new ArrayList<>();
+        int selectedIdx = 0;
+        for (int i = 0; i < allProjects.size(); i++) {
+            MobileStore.Project p = allProjects.get(i);
+            titles.add(p.title.isEmpty() ? "未命名作品" : p.title);
+            if (currentProject != null && p.id.equals(currentProject.id)) selectedIdx = i;
+        }
+        projectSpinner.setAdapter(new ArrayAdapter<>(this, android.R.layout.simple_spinner_dropdown_item, titles));
+        if (!titles.isEmpty()) projectSpinner.setSelection(selectedIdx);
+        projectDeleteButton.setEnabled(allProjects.size() > 1);
+        updatingProjectSpinner = false;
+    }
+
+    private void applyCurrentProjectToViews() {
+        if (currentProject == null) return;
+        projectTitleInput.setText(currentProject.title);
+        textInput.setText(currentProject.script);
+        directionInput.setText(currentProject.direction);
+        scriptSegments.clear();
+        if (currentProject.segmentsJson != null && !currentProject.segmentsJson.isEmpty()) {
+            try {
+                JSONArray arr = new JSONArray(currentProject.segmentsJson);
+                for (int i = 0; i < arr.length(); i++) {
+                    JSONObject o = arr.getJSONObject(i);
+                    ScriptSegment s = new ScriptSegment();
+                    s.id = o.optString("id", java.util.UUID.randomUUID().toString());
+                    s.voiceAssetId = o.optString("voiceAssetId");
+                    s.direction = o.optString("direction");
+                    s.text = o.optString("text");
+                    s.pauseMs = o.optInt("pauseMs", defaultSegmentPauseMs);
+                    s.generationId = o.optString("generationId");
+                    s.audioUri = o.optString("audioUri");
+                    scriptSegments.add(s);
+                }
+            } catch (Exception ignored) {}
+        }
+        if ("design".equals(currentProject.defaultMode)) modeGroup.check(R.id.mode_design);
+        else if ("clone".equals(currentProject.defaultMode)) modeGroup.check(R.id.mode_clone);
+        else modeGroup.check(R.id.mode_preset);
+        if (!currentProject.voiceId.isEmpty()) refreshStudioVoices(currentProject.voiceId);
+        renderScriptSegments();
+        loadRecentVersions();
+    }
+
+    private void switchToProject(MobileStore.Project target) {
+        if (pendingProjectSave != null) { handler.removeCallbacks(pendingProjectSave); pendingProjectSave.run(); }
+        currentProject = target;
+        applyCurrentProjectToViews();
+        scriptModeGroup.check(scriptSegments.isEmpty() ? R.id.script_mode_single : R.id.script_mode_segments);
+        updateScriptModeVisibility();
+        setStatus("已切换到项目“" + target.title + "”。", false);
+    }
+
+    private void createNewProject() {
+        if (pendingProjectSave != null) { handler.removeCallbacks(pendingProjectSave); pendingProjectSave.run(); }
+        MobileStore.Project next = new MobileStore.Project();
+        next.id = java.util.UUID.randomUUID().toString();
+        next.title = "新作品 " + (allProjects.size() + 1);
+        next.script = "";
+        next.voiceId = selectedVoiceOption != null ? selectedVoiceOption.id : "";
+        next.direction = directionInput.getText().toString();
+        next.updatedAt = System.currentTimeMillis();
+        mobileStore.saveProject(next);
+        currentProject = next;
+        refreshProjectSpinner();
+        applyCurrentProjectToViews();
+        scriptModeGroup.check(R.id.script_mode_single);
+        updateScriptModeVisibility();
+        setStatus("已新建项目“" + next.title + "”。", false);
+    }
+
+    private void confirmDeleteCurrentProject() {
+        if (currentProject == null || allProjects.size() <= 1) return;
+        new AlertDialog.Builder(this)
+            .setTitle("删除项目“" + currentProject.title + "”？")
+            .setMessage("草稿与分段编排会被移除，已生成的历史音频不受影响。")
+            .setNegativeButton("取消", null)
+            .setPositiveButton("删除项目", (d, w) -> {
+                mobileStore.deleteProject(currentProject.id);
+                allProjects = mobileStore.listProjects();
+                currentProject = allProjects.isEmpty() ? mobileStore.getOrCreateProject() : allProjects.get(0);
+                refreshProjectSpinner();
+                applyCurrentProjectToViews();
+                setStatus("项目已删除。", false);
+            }).show();
+    }
+
+    private String serializeSegments() {
+        if (scriptSegments.isEmpty()) return "";
+        JSONArray arr = new JSONArray();
+        for (ScriptSegment s : scriptSegments) {
+            try {
+                arr.put(new JSONObject()
+                    .put("id", s.id)
+                    .put("voiceAssetId", s.voiceAssetId)
+                    .put("direction", s.direction)
+                    .put("text", s.text)
+                    .put("pauseMs", s.pauseMs)
+                    .put("generationId", s.generationId)
+                    .put("audioUri", s.audioUri));
+            } catch (Exception ignored) {}
+        }
+        return arr.toString();
     }
 
     private void scheduleProjectSave(){
         if(currentProject==null)return;
         if(pendingProjectSave!=null)handler.removeCallbacks(pendingProjectSave);
-        pendingProjectSave=()->{currentProject.title=projectTitleInput.getText().toString().trim();if(currentProject.title.isEmpty())currentProject.title="第一段声音";currentProject.script=textInput.getText().toString();currentProject.defaultMode="preset";currentProject.updatedAt=System.currentTimeMillis();mobileStore.saveProject(currentProject);
-            // 与网页版一致的保存反馈：仅在无生成任务进行时显示。
-            if(progressBar.getVisibility()!=View.VISIBLE)setStatus("草稿已保存 "+new SimpleDateFormat("HH:mm",Locale.getDefault()).format(new Date()),false);};
+        pendingProjectSave=()->{
+            currentProject.title=projectTitleInput.getText().toString().trim();
+            if(currentProject.title.isEmpty())currentProject.title="第一段声音";
+            currentProject.script=textInput.getText().toString();
+            currentProject.voiceId=selectedVoiceOption!=null?selectedVoiceOption.id:"";
+            currentProject.direction=directionInput.getText().toString();
+            currentProject.segmentsJson=serializeSegments();
+            currentProject.defaultMode="preset";
+            currentProject.updatedAt=System.currentTimeMillis();
+            mobileStore.saveProject(currentProject);
+            if(progressBar.getVisibility()!=View.VISIBLE)setStatus("草稿已保存 "+new SimpleDateFormat("HH:mm",Locale.getDefault()).format(new Date()),false);
+        };
         handler.postDelayed(pendingProjectSave,700);
+    }
+
+    private void clearInlineTags() {
+        String current = textInput.getText().toString();
+        String cleaned = current.replaceAll("\\[[^\\]]+\\]", "").replaceFirst("^\\(唱歌\\)", "").trim();
+        if (cleaned.equals(current.trim())) {
+            Toast.makeText(this, "文本中没有可清除的标签", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        textInput.setText(cleaned);
+        Toast.makeText(this, "已清除内联标签", Toast.LENGTH_SHORT).show();
+    }
+
+    private void updateScriptModeVisibility() {
+        boolean synthesis = modeGroup.getCheckedRadioButtonId() == R.id.mode_preset;
+        boolean segMode = synthesis && scriptModeGroup.getCheckedRadioButtonId() == R.id.script_mode_segments;
+        scriptModeGroup.setVisibility(synthesis ? View.VISIBLE : View.GONE);
+        segmentsPanel.setVisibility(segMode ? View.VISIBLE : View.GONE);
+        boolean showSingle = synthesis && !segMode;
+        presetControls.setVisibility(showSingle ? View.VISIBLE : View.GONE);
+        directionLabel.setVisibility(showSingle ? View.VISIBLE : View.GONE);
+        directorPresetsScroll.setVisibility(showSingle ? View.VISIBLE : View.GONE);
+        directionInput.setVisibility(showSingle ? View.VISIBLE : View.GONE);
+        speechLabel.setVisibility(showSingle ? View.VISIBLE : View.GONE);
+        textInput.setVisibility(showSingle ? View.VISIBLE : View.GONE);
+        textCounter.setVisibility(showSingle ? View.VISIBLE : View.GONE);
+        tagsCard.setVisibility(showSingle ? View.VISIBLE : View.GONE);
+        outputResultPanel.setVisibility(showSingle ? View.VISIBLE : View.GONE);
+        if (segMode) renderScriptSegments();
+    }
+
+    private void splitScriptToSegments() {
+        String raw = textInput.getText().toString().trim();
+        if (raw.isEmpty()) { Toast.makeText(this, "单段文本为空，请先输入文本或点击添加段落", Toast.LENGTH_SHORT).show(); return; }
+        String[] parts = raw.split("\\r?\\n\\s*\\r?\\n+");
+        if (parts.length <= 1) parts = raw.split("\\r?\\n+");
+        scriptSegments.clear();
+        String voiceId = selectedVoiceOption != null ? selectedVoiceOption.id : (!allVoiceOptions.isEmpty() ? allVoiceOptions.get(0).id : "");
+        String dir = directionInput.getText().toString().trim();
+        for (String part : parts) {
+            String trimmed = part.trim();
+            if (trimmed.isEmpty()) continue;
+            ScriptSegment seg = new ScriptSegment();
+            seg.id = java.util.UUID.randomUUID().toString();
+            seg.voiceAssetId = voiceId;
+            seg.direction = dir;
+            seg.text = trimmed;
+            seg.pauseMs = defaultSegmentPauseMs;
+            scriptSegments.add(seg);
+        }
+        renderScriptSegments();
+        scheduleProjectSave();
+    }
+
+    private void addScriptSegment() {
+        ScriptSegment seg = new ScriptSegment();
+        seg.id = java.util.UUID.randomUUID().toString();
+        seg.voiceAssetId = selectedVoiceOption != null ? selectedVoiceOption.id : (!allVoiceOptions.isEmpty() ? allVoiceOptions.get(0).id : "");
+        seg.direction = directionInput.getText().toString().trim();
+        seg.text = "";
+        seg.pauseMs = defaultSegmentPauseMs;
+        scriptSegments.add(seg);
+        renderScriptSegments();
+        scheduleProjectSave();
+    }
+
+    private void renderScriptSegments() {
+        if (segmentsContainer == null) return;
+        segmentsContainer.removeAllViews();
+        int ready = 0;
+        for (ScriptSegment seg : scriptSegments) if (!seg.audioUri.isEmpty()) ready++;
+        segmentsMergeButton.setText(getString(R.string.segments_merge) + " (" + ready + "/" + scriptSegments.size() + ")");
+        segmentsMergeButton.setEnabled(ready >= 2);
+        segmentsEmpty.setVisibility(scriptSegments.isEmpty() ? View.VISIBLE : View.GONE);
+        List<VoiceCatalog.VoiceOption> voices = allVoiceOptions.isEmpty() ? VoiceCatalog.all(mobileStore, getPreferencesStore()) : allVoiceOptions;
+        String[] voiceLabels = VoiceCatalog.labels(voices);
+
+        for (int index = 0; index < scriptSegments.size(); index++) {
+            final int pos = index;
+            final ScriptSegment seg = scriptSegments.get(index);
+            LinearLayout card = new LinearLayout(this);
+            card.setOrientation(LinearLayout.VERTICAL);
+            card.setBackgroundResource(R.drawable.card_background);
+            int pad = (int) (12 * getResources().getDisplayMetrics().density);
+            card.setPadding(pad, pad, pad, pad);
+            LinearLayout.LayoutParams cardLp = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+            cardLp.setMargins(0, 0, 0, pad);
+            card.setLayoutParams(cardLp);
+
+            LinearLayout header = new LinearLayout(this);
+            header.setOrientation(LinearLayout.HORIZONTAL);
+            header.setGravity(android.view.Gravity.CENTER_VERTICAL);
+            TextView badge = new TextView(this);
+            badge.setText("#" + (index + 1));
+            badge.setTextColor(themePrimaryColor());
+            badge.setTextSize(13);
+            badge.setTypeface(null, android.graphics.Typeface.BOLD);
+            header.addView(badge);
+
+            Spinner voicePick = new Spinner(this);
+            voicePick.setAdapter(new ArrayAdapter<>(this, android.R.layout.simple_spinner_dropdown_item, voiceLabels));
+            int selVoice = 0;
+            for (int v = 0; v < voices.size(); v++) if (voices.get(v).id.equals(seg.voiceAssetId)) { selVoice = v; break; }
+            voicePick.setSelection(selVoice);
+            voicePick.setOnItemSelectedListener(new android.widget.AdapterView.OnItemSelectedListener() {
+                @Override public void onItemSelected(android.widget.AdapterView<?> p, View v, int i, long id) {
+                    if (i >= 0 && i < voices.size() && !voices.get(i).id.equals(seg.voiceAssetId)) {
+                        seg.voiceAssetId = voices.get(i).id; seg.generationId = ""; seg.audioUri = ""; scheduleProjectSave();
+                    }
+                }
+                @Override public void onNothingSelected(android.widget.AdapterView<?> p) {}
+            });
+            header.addView(voicePick, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+
+            Button up = new Button(this); up.setText("↑"); up.setMinWidth(0); up.setPadding(16, 4, 16, 4); up.setEnabled(pos > 0);
+            up.setOnClickListener(v -> { ScriptSegment moved = scriptSegments.remove(pos); scriptSegments.add(pos - 1, moved); renderScriptSegments(); scheduleProjectSave(); });
+            Button down = new Button(this); down.setText("↓"); down.setMinWidth(0); down.setPadding(16, 4, 16, 4); down.setEnabled(pos < scriptSegments.size() - 1);
+            down.setOnClickListener(v -> { ScriptSegment moved = scriptSegments.remove(pos); scriptSegments.add(pos + 1, moved); renderScriptSegments(); scheduleProjectSave(); });
+            Button del = new Button(this); del.setText("×"); del.setMinWidth(0); del.setPadding(16, 4, 16, 4); del.setTextColor(getColor(R.color.error));
+            del.setOnClickListener(v -> { scriptSegments.remove(pos); renderScriptSegments(); scheduleProjectSave(); });
+            header.addView(up); header.addView(down); header.addView(del);
+            card.addView(header);
+
+            EditText dirInput = new EditText(this);
+            dirInput.setHint("本段导演指令（可选）");
+            dirInput.setText(seg.direction);
+            dirInput.setTextSize(12);
+            dirInput.addTextChangedListener(simpleWatcher(() -> {
+                String val = dirInput.getText().toString();
+                if (!val.equals(seg.direction)) { seg.direction = val; seg.generationId = ""; seg.audioUri = ""; scheduleProjectSave(); }
+            }));
+            card.addView(dirInput, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+
+            EditText bodyInput = new EditText(this);
+            bodyInput.setHint("输入第 " + (index + 1) + " 段文本");
+            bodyInput.setText(seg.text);
+            bodyInput.setMinLines(2);
+            bodyInput.setTextSize(13);
+            bodyInput.addTextChangedListener(simpleWatcher(() -> {
+                String val = bodyInput.getText().toString();
+                if (!val.equals(seg.text)) { seg.text = val; seg.generationId = ""; seg.audioUri = ""; scheduleProjectSave(); }
+            }));
+            card.addView(bodyInput, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+
+            LinearLayout foot = new LinearLayout(this);
+            foot.setOrientation(LinearLayout.HORIZONTAL);
+            Button genBtn = new Button(this);
+            genBtn.setText(seg.audioUri.isEmpty() ? "生成本段" : "重新生成");
+            genBtn.setAllCaps(false);
+            genBtn.setOnClickListener(v -> generateSegmentAsync(seg, null));
+            foot.addView(genBtn, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+            if (!seg.audioUri.isEmpty()) {
+                Button playBtn = new Button(this);
+                playBtn.setText("试听本段");
+                playBtn.setAllCaps(false);
+                playBtn.setOnClickListener(v -> startPlayback(Uri.parse(seg.audioUri)));
+                foot.addView(playBtn, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+            }
+            card.addView(foot);
+            segmentsContainer.addView(card);
+        }
+    }
+
+    private VoiceCatalog.VoiceOption findVoiceById(String id) {
+        for (VoiceCatalog.VoiceOption v : VoiceCatalog.all(mobileStore, getPreferencesStore())) if (v.id.equals(id)) return v;
+        return null;
+    }
+
+    private void generateSegmentAsync(ScriptSegment seg, Runnable onDone) {
+        VoiceCatalog.VoiceOption voice = findVoiceById(seg.voiceAssetId);
+        if (voice == null || seg.text.trim().isEmpty()) {
+            Toast.makeText(this, "请为该段选择音色并填写文本", Toast.LENGTH_SHORT).show();
+            if (onDone != null) onDone.run();
+            return;
+        }
+        final String key, base;
+        try { key = saveSettings(); base = normalizeBaseUrl(); } catch (Exception e) { setStatus(e.getMessage(), true); if (onDone != null) onDone.run(); return; }
+        final long startedAt = System.currentTimeMillis();
+        setBusy(true, "正在生成分段音频…");
+        executor.execute(() -> {
+            try {
+                JSONObject payload = buildPayloadForVoice(voice, seg.text.trim(), seg.direction.trim(), "wav");
+                HttpResult result = requestWithRetry(base + "/chat/completions", key, payload.toString());
+                if (result.code < 200 || result.code >= 300) throw new IOException(friendlyError(result.code));
+                JSONObject body = new JSONObject(result.body);
+                byte[] audio = Base64.decode(body.getJSONArray("choices").getJSONObject(0).getJSONObject("message").getJSONObject("audio").getString("data"), Base64.DEFAULT);
+                Uri saved = saveAudio(audio, "wav", voice.name, seg.text.trim());
+                MobileStore.Generation rec = new MobileStore.Generation();
+                rec.id = java.util.UUID.randomUUID().toString();
+                rec.projectId = currentProject == null ? "" : currentProject.id;
+                rec.uri = saved.toString();
+                rec.fileName = displayName(saved);
+                rec.text = seg.text.trim();
+                rec.direction = seg.direction.trim();
+                rec.voiceId = voice.id;
+                rec.voiceName = voice.name;
+                rec.mode = voice.kind;
+                rec.source = voice.origin;
+                rec.model = modelForVoice(voice);
+                rec.format = "wav";
+                rec.status = "completed";
+                rec.size = audio.length;
+                rec.elapsedMs = System.currentTimeMillis() - startedAt;
+                rec.durationMs = audioDuration(saved);
+                rec.createdAt = startedAt;
+                mobileStore.addGeneration(rec);
+                seg.generationId = rec.id;
+                seg.audioUri = saved.toString();
+                runOnUiThread(() -> {
+                    renderScriptSegments();
+                    scheduleProjectSave();
+                    loadRecentVersions();
+                    setStatus("分段音频已生成。", false);
+                    setBusy(false, null);
+                    if (onDone != null) onDone.run();
+                });
+            } catch (Exception error) {
+                runOnUiThread(() -> {
+                    setStatus(errorMessage(error), true);
+                    setBusy(false, null);
+                    if (onDone != null) onDone.run();
+                });
+            }
+        });
+    }
+
+    private void generateAllPendingSegments() {
+        List<ScriptSegment> pending = new ArrayList<>();
+        for (ScriptSegment seg : scriptSegments) if (!seg.text.trim().isEmpty() && seg.audioUri.isEmpty()) pending.add(seg);
+        if (pending.isEmpty()) { Toast.makeText(this, "没有待生成的分段", Toast.LENGTH_SHORT).show(); return; }
+        runSegmentQueue(pending, 0);
+    }
+
+    private void runSegmentQueue(List<ScriptSegment> queue, int index) {
+        if (index >= queue.size()) {
+            setStatus("全部分段已处理完毕，可以点击“一键拼接导出”。", false);
+            return;
+        }
+        generateSegmentAsync(queue.get(index), () -> runSegmentQueue(queue, index + 1));
+    }
+
+    private void mergeAllSegments() {
+        List<ScriptSegment> ready = new ArrayList<>();
+        for (ScriptSegment seg : scriptSegments) if (!seg.audioUri.isEmpty()) ready.add(seg);
+        if (ready.size() < 2) { Toast.makeText(this, "至少需要 2 段已生成的音频才能拼接", Toast.LENGTH_SHORT).show(); return; }
+        final long startedAt = System.currentTimeMillis();
+        setBusy(true, "正在拼接多段音频…");
+        executor.execute(() -> {
+            try {
+                List<WavMerger.SegmentBytes> parts = new ArrayList<>();
+                StringBuilder combined = new StringBuilder();
+                for (ScriptSegment seg : ready) {
+                    byte[] bytes = readRawUri(Uri.parse(seg.audioUri));
+                    parts.add(new WavMerger.SegmentBytes(bytes, seg.pauseMs));
+                    if (combined.length() > 0) combined.append("\n\n");
+                    combined.append(seg.text.trim());
+                }
+                byte[] merged = WavMerger.merge(parts, 24000);
+                String title = (currentProject != null && !currentProject.title.isEmpty() ? currentProject.title : "多段拼接") + "·拼接";
+                Uri saved = saveAudio(merged, "wav", title, combined.toString());
+                MobileStore.Generation rec = new MobileStore.Generation();
+                rec.id = java.util.UUID.randomUUID().toString();
+                rec.projectId = currentProject == null ? "" : currentProject.id;
+                rec.uri = saved.toString();
+                rec.fileName = displayName(saved);
+                rec.text = combined.toString();
+                rec.direction = "多段脚本拼接：共 " + ready.size() + " 段";
+                rec.voiceId = "merged";
+                rec.voiceName = title;
+                rec.mode = "preset";
+                rec.source = "user";
+                rec.model = "mimo-v2.5-tts-merge";
+                rec.format = "wav";
+                rec.status = "completed";
+                rec.size = merged.length;
+                rec.elapsedMs = System.currentTimeMillis() - startedAt;
+                rec.durationMs = audioDuration(saved);
+                rec.createdAt = startedAt;
+                mobileStore.addGeneration(rec);
+                currentAudioUri = saved;
+                runOnUiThread(() -> {
+                    setBusy(false, null);
+                    showResult(saved, "wav", merged.length);
+                    setStatus("已将 " + ready.size() + " 段音频拼接为完整 WAV 并保存。", false);
+                    loadRecentVersions();
+                });
+            } catch (Exception error) {
+                runOnUiThread(() -> { setBusy(false, null); setStatus(errorMessage(error), true); });
+            }
+        });
+    }
+
+    private byte[] readRawUri(Uri uri) throws IOException {
+        try (InputStream in = getContentResolver().openInputStream(uri); ByteArrayOutputStream out = new ByteArrayOutputStream()) {
+            if (in == null) throw new IOException("无法读取分段音频文件。");
+            byte[] buf = new byte[8192]; int r;
+            while ((r = in.read(buf)) >= 0) out.write(buf, 0, r);
+            return out.toByteArray();
+        }
     }
 
     private void seedDesignForm(){
@@ -792,22 +1411,35 @@ public class MainActivity extends Activity {
         EditText name=new EditText(this);name.setHint("音色名称");name.setSingleLine(true);name.setFilters(new android.text.InputFilter[]{new android.text.InputFilter.LengthFilter(80)});name.setText(voice.name);fields.addView(name,new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT,LinearLayout.LayoutParams.WRAP_CONTENT));
         EditText note=new EditText(this);note.setHint("使用备注");note.setFilters(new android.text.InputFilter[]{new android.text.InputFilter.LengthFilter(800)});note.setMinLines(3);note.setGravity(android.view.Gravity.TOP);note.setText(voice.description);fields.addView(note,new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT,LinearLayout.LayoutParams.WRAP_CONTENT));
         AlertDialog dialog=new AlertDialog.Builder(this).setTitle("修改名称与备注").setView(fields).setNegativeButton("取消",null).setPositiveButton("保存",null).create();
-        dialog.setOnShowListener(ignored->dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(view->{String nextName=name.getText().toString().trim();if(nextName.isEmpty()){name.setError("请输入音色名称");return;}mobileStore.updateVoiceMetadata(voice.id,nextName,note.getText().toString().trim());dialog.dismiss();loadLibraryPage();refreshStudioVoices(voice.id);Toast.makeText(this,"音色名称和备注已更新",Toast.LENGTH_SHORT).show();}));dialog.show();
+        dialog.setOnShowListener(ignored->dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(view->{String nextName=name.getText().toString().trim();if(nextName.isEmpty()){name.setError("请输入音色名称");return;}String nextNote=note.getText().toString().trim();if("design".equals(voice.kind)&&!nextNote.equals(voice.description)&&!voice.previewUri.isEmpty())deletePrivateUri(voice.previewUri);mobileStore.updateVoiceMetadata(voice.id,nextName,nextNote);dialog.dismiss();loadLibraryPage();refreshStudioVoices(voice.id);Toast.makeText(this,"音色名称和备注已更新",Toast.LENGTH_SHORT).show();}));dialog.show();
     }
 
     private void deletePrivateUri(String value){if(value==null||value.isEmpty())return;try{Uri uri=Uri.parse(value);if("file".equals(uri.getScheme())){File file=new File(uri.getPath());if(file.getAbsolutePath().startsWith(getFilesDir().getAbsolutePath()))file.delete();}}catch(Exception ignored){}}
     
+    private void refreshHistoryProjectFilter() {
+        int prevPos = historyProjectFilter.getSelectedItemPosition();
+        historyProjectsList = mobileStore.listProjects();
+        List<String> labels = new ArrayList<>();
+        labels.add(getString(R.string.history_all_projects));
+        for (MobileStore.Project p : historyProjectsList) labels.add(p.title.isEmpty() ? "未命名作品" : p.title);
+        historyProjectFilter.setAdapter(new ArrayAdapter<>(this, android.R.layout.simple_spinner_dropdown_item, labels));
+        if (prevPos >= 0 && prevPos < labels.size()) historyProjectFilter.setSelection(prevPos);
+    }
+
     private void loadHistoryPage() {
+        if (historyProjectFilter.getAdapter() == null || historyProjectsList.size() != mobileStore.listProjects().size()) {
+            refreshHistoryProjectFilter();
+        }
         purgeExpiredTrash();
         reconcileMediaStore();
         historyContainer.removeAllViews();
         boolean trash = historyViewGroup.getCheckedRadioButtonId() == R.id.history_trash;
-        historyPageTitle.setText(trash?"查看已删除的生成记录":"查看每次生成的完整记录");historyPageDescription.setText(trash?"删除后保留七天，期间可恢复或永久删除。":"悬停快速查看，点击详情查看当时的文本、音色与指令。");
+        historyPageTitle.setText(trash?"查看已删除的生成记录":"查看每次生成的完整记录");historyPageDescription.setText(trash?"删除后保留七天，期间可恢复或永久删除。":"支持按项目、模式、来源和日期筛选，支持行内播放与批量下载 ZIP。");
         historyClearDateButton.setVisibility(historyDateFrom>0?View.VISIBLE:View.GONE);
         List<MobileStore.Generation> items = filteredHistory();
         selectedHistoryIds.retainAll(idsOf(items));
         updatingHistorySelection=true;historySelectAll.setChecked(!items.isEmpty()&&selectedHistoryIds.size()==items.size());updatingHistorySelection=false;
-        historySelectedCount.setText("已选 "+selectedHistoryIds.size()+" 条");historyBulkTrash.setVisibility(trash?View.GONE:View.VISIBLE);historyBulkRestore.setVisibility(trash?View.VISIBLE:View.GONE);historyBulkPurge.setVisibility(trash?View.VISIBLE:View.GONE);
+        historySelectedCount.setText("已选 "+selectedHistoryIds.size()+" 条");historyBulkExport.setVisibility(trash?View.GONE:View.VISIBLE);historyBulkTrash.setVisibility(trash?View.GONE:View.VISIBLE);historyBulkRestore.setVisibility(trash?View.VISIBLE:View.GONE);historyBulkPurge.setVisibility(trash?View.VISIBLE:View.GONE);
         if (items.isEmpty()) {
             historyEmptyText.setVisibility(View.VISIBLE);
             historyEmptyText.setText(trash ? "回收站是空的\n删除的生成记录会在这里保留七天。" : getString(R.string.history_empty));
@@ -840,7 +1472,27 @@ public class MainActivity extends Activity {
         applyAppearance();
     }
 
-    private List<MobileStore.Generation> filteredHistory(){MobileStore.GenerationFilter f=new MobileStore.GenerationFilter();f.trash=historyViewGroup.getCheckedRadioButtonId()==R.id.history_trash;f.query=historySearch.getText().toString();f.mode=historyModeFilter.getSelectedItemPosition()==1?"preset":historyModeFilter.getSelectedItemPosition()==2?"design":historyModeFilter.getSelectedItemPosition()==3?"clone":"";f.source=historySourceFilter.getSelectedItemPosition()==1?"official":historySourceFilter.getSelectedItemPosition()==2?"builtin":historySourceFilter.getSelectedItemPosition()==3?"user":"";f.status=historyStatusFilter.getSelectedItemPosition()==1?"completed":historyStatusFilter.getSelectedItemPosition()==2?"failed":historyStatusFilter.getSelectedItemPosition()==3?"running":"";f.from=historyDateFrom;f.to=historyDateTo;return mobileStore.listGenerations(f);}
+    private List<MobileStore.Generation> filteredHistory(){
+        MobileStore.GenerationFilter f=new MobileStore.GenerationFilter();
+        f.trash=historyViewGroup.getCheckedRadioButtonId()==R.id.history_trash;
+        int projPos=historyProjectFilter!=null?historyProjectFilter.getSelectedItemPosition():0;
+        if(projPos>0&&projPos-1<historyProjectsList.size())f.projectId=historyProjectsList.get(projPos-1).id;
+        f.query=historySearch.getText().toString();f.mode=historyModeFilter.getSelectedItemPosition()==1?"preset":historyModeFilter.getSelectedItemPosition()==2?"design":historyModeFilter.getSelectedItemPosition()==3?"clone":"";f.source=historySourceFilter.getSelectedItemPosition()==1?"official":historySourceFilter.getSelectedItemPosition()==2?"builtin":historySourceFilter.getSelectedItemPosition()==3?"user":"";f.status=historyStatusFilter.getSelectedItemPosition()==1?"completed":historyStatusFilter.getSelectedItemPosition()==2?"failed":historyStatusFilter.getSelectedItemPosition()==3?"running":"";f.from=historyDateFrom;f.to=historyDateTo;return mobileStore.listGenerations(f);
+    }
+
+    private void exportSelectedHistoryZip() {
+        if (selectedHistoryIds.isEmpty()) { Toast.makeText(this, "请先勾选要下载的记录", Toast.LENGTH_SHORT).show(); return; }
+        pendingBulkExportItems = new ArrayList<>();
+        for (MobileStore.Generation item : filteredHistory()) {
+            if (selectedHistoryIds.contains(item.id) && "completed".equals(item.status) && !item.uri.isEmpty()) pendingBulkExportItems.add(item);
+        }
+        if (pendingBulkExportItems.isEmpty()) { Toast.makeText(this, "所选记录中没有可导出的已完成音频", Toast.LENGTH_SHORT).show(); return; }
+        Intent intent = new Intent(Intent.ACTION_CREATE_DOCUMENT);
+        intent.addCategory(Intent.CATEGORY_OPENABLE);
+        intent.setType("application/zip");
+        intent.putExtra(Intent.EXTRA_TITLE, "shengyu-audio-export-" + new SimpleDateFormat("yyyy-MM-dd", Locale.US).format(new Date()) + ".zip");
+        startActivityForResult(intent, EXPORT_SELECTED_ZIP_REQUEST);
+    }
     private Set<String> idsOf(List<MobileStore.Generation> items){Set<String> ids=new LinkedHashSet<>();for(MobileStore.Generation item:items)ids.add(item.id);return ids;}
     private void updateHistorySelectionUi(List<MobileStore.Generation> items){historySelectedCount.setText("已选 "+selectedHistoryIds.size()+" 条");updatingHistorySelection=true;historySelectAll.setChecked(!items.isEmpty()&&selectedHistoryIds.size()==items.size());updatingHistorySelection=false;}
     private String modeLabel(String mode){return "preset".equals(mode)||"预置合成".equals(mode)?"官方预置":"design".equals(mode)||"音色设计".equals(mode)?"设计音色":"克隆音色";}
@@ -857,13 +1509,24 @@ public class MainActivity extends Activity {
 
     private void deleteGenerationMedia(MobileStore.Generation item){if(item.uri.isEmpty())return;try{Uri uri=Uri.parse(item.uri);if("content".equals(uri.getScheme()))getContentResolver().delete(uri,null,null);else deletePrivateUri(item.uri);}catch(Exception ignored){}}
 
+    private String sourceLabel(String source){return "official".equals(source)?"官方预置":"builtin".equals(source)?"内置设计":"user".equals(source)?"我的音色":source;}
+
     private void showGenerationDetail(MobileStore.Generation item) {
         String detail = "精确时间：" + new SimpleDateFormat("yyyy年MM月dd日 HH:mm:ss", Locale.getDefault()).format(new Date(item.createdAt))
-            + "\n音色来源：" + item.source + " · " + item.voiceName + "（" + modeLabel(item.mode) + "）\n音频 / 生成时长：" + (item.durationMs>0?String.format(Locale.getDefault(),"%.2f 秒",item.durationMs/1000f):"暂无")+" / "+(item.elapsedMs>0?String.format(Locale.getDefault(),"%.2f 秒",item.elapsedMs/1000f):"暂无")
+            + "\n音色来源：" + sourceLabel(item.source) + " · " + item.voiceName + "（" + modeLabel(item.mode) + "）\n音频 / 生成时长：" + (item.durationMs>0?String.format(Locale.getDefault(),"%.2f 秒",item.durationMs/1000f):"暂无")+" / "+(item.elapsedMs>0?String.format(Locale.getDefault(),"%.2f 秒",item.elapsedMs/1000f):"暂无")
             + "\n模型与格式：" + item.model + " · " + item.format.toUpperCase(Locale.ROOT)+(item.error.isEmpty()?"":"\n错误："+item.error)
             + "\n\n导演指令 / 音色描述：\n" + (item.direction.isEmpty() ? "无" : item.direction) + "\n\n完整文本稿：\n" + (item.text.isEmpty()?"由模型生成试听文本":item.text)+"\n\nToken usage：\n"+(item.usage.isEmpty()?"未返回":item.usage);
         AlertDialog.Builder dialog=new AlertDialog.Builder(this).setTitle(R.string.history_detail_title).setMessage(detail).setNegativeButton("关闭",null);
-        if(item.deletedAt>0)dialog.setPositiveButton(R.string.restore,(d,which)->{mobileStore.restore(item.id);loadHistoryPage();});else if(!item.uri.isEmpty())dialog.setPositiveButton(R.string.download,(d,which)->requestDownload(Uri.parse(item.uri),item.format,item.fileName));dialog.show();
+        if(!item.text.isEmpty()){
+            dialog.setNeutralButton(R.string.copy_script,(d,which)->{
+                android.content.ClipboardManager clipboard=(android.content.ClipboardManager)getSystemService(CLIPBOARD_SERVICE);
+                if(clipboard!=null){clipboard.setPrimaryClip(android.content.ClipData.newPlainText("ShengYu",item.text));Toast.makeText(this,"文本已复制到剪贴板",Toast.LENGTH_SHORT).show();}
+            });
+        }
+        if(item.deletedAt>0)dialog.setPositiveButton(R.string.restore,(d,which)->{mobileStore.restore(item.id);loadHistoryPage();});
+        else if(!item.voiceId.isEmpty())dialog.setPositiveButton(R.string.use_voice_again,(d,which)->chooseVoice(item.voiceId));
+        else if(!item.uri.isEmpty())dialog.setPositiveButton(R.string.download,(d,which)->requestDownload(Uri.parse(item.uri),item.format,item.fileName));
+        dialog.show();
     }
     
     private void loadWorkspacePage() {
@@ -878,6 +1541,11 @@ public class MainActivity extends Activity {
     private void loadSettingsPage() {
         // 加载当前设置
         updatingSettingsControls=true;
+        String appearance = getPreferencesStore().getString("appearance", "auto");pendingAppearance=appearance;
+        if ("light".equals(appearance)) appearanceGroup.check(R.id.appearance_light);
+        else if ("dark".equals(appearance)) appearanceGroup.check(R.id.appearance_dark);
+        else appearanceGroup.check(R.id.appearance_auto);
+
         String fontSize = getPreferencesStore().getString("font_size", "standard");pendingFontSize=fontSize;
         if ("small".equals(fontSize)) fontSizeGroup.check(R.id.font_small);
         else if ("large".equals(fontSize)) fontSizeGroup.check(R.id.font_large);
@@ -1070,6 +1738,49 @@ public class MainActivity extends Activity {
         if(show)checkMimoHealth();
     }
 
+    private void testMimoConnection() {
+        if (!hasSavedApiKey()) {
+            settingsConnectionProbe.setVisibility(View.VISIBLE);
+            settingsConnectionProbe.setText("尚未配置 API Key，请先填写并保存设置。");
+            settingsConnectionProbe.setTextColor(getColor(R.color.error));
+            return;
+        }
+        settingsTestConnectionButton.setEnabled(false);
+        settingsConnectionProbe.setVisibility(View.VISIBLE);
+        settingsConnectionProbe.setText("正在测试 MiMo 连接…");
+        settingsConnectionProbe.setTextColor(getColor(R.color.muted));
+        executor.execute(() -> {
+            try {
+                String base = getPreferencesStore().getString("api_base", DEFAULT_BASE);
+                HttpResult result = request(base + "/models", "GET", securePreferences.getApiKey(), null);
+                if (result.code < 200 || result.code >= 300) throw new IOException(friendlyError(result.code));
+                List<String> available = new ArrayList<>();
+                JSONArray data = new JSONObject(result.body).optJSONArray("data");
+                if (data != null) {
+                    for (int i = 0; i < data.length(); i++) {
+                        String id = data.getJSONObject(i).optString("id");
+                        if ("mimo-v2.5-tts".equals(id) || "mimo-v2.5-tts-voicedesign".equals(id) || "mimo-v2.5-tts-voiceclone".equals(id)) {
+                            available.add(id);
+                        }
+                    }
+                }
+                String summary = available.isEmpty() ? "MiMo API 可用" : "MiMo API 可用 · " + String.join(" / ", available);
+                runOnUiThread(() -> {
+                    settingsTestConnectionButton.setEnabled(true);
+                    settingsConnectionProbe.setText(summary);
+                    settingsConnectionProbe.setTextColor(getColor(R.color.mint_dark));
+                    checkMimoHealth();
+                });
+            } catch (Exception error) {
+                runOnUiThread(() -> {
+                    settingsTestConnectionButton.setEnabled(true);
+                    settingsConnectionProbe.setText(errorMessage(error));
+                    settingsConnectionProbe.setTextColor(getColor(R.color.error));
+                });
+            }
+        });
+    }
+
     private void checkMimoHealth(){
         if(!hasSavedApiKey()){healthStatus.setText("等待 API Key");healthStatus.setTextColor(getColor(R.color.error));return;}healthStatus.setText("正在连接");executor.execute(()->{try{HttpResult result=request(getPreferencesStore().getString("api_base",DEFAULT_BASE)+"/models","GET",securePreferences.getApiKey(),null);runOnUiThread(()->{healthStatus.setText(result.code>=200&&result.code<300?"API 已连接":"连接异常");healthStatus.setTextColor(getColor(result.code>=200&&result.code<300?R.color.mint_dark:R.color.error));});}catch(Exception error){runOnUiThread(()->{healthStatus.setText("连接异常");healthStatus.setTextColor(getColor(R.color.error));});}});
     }
@@ -1086,13 +1797,11 @@ public class MainActivity extends Activity {
     private void updateMode(int checkedId) {
         boolean preset = checkedId == R.id.mode_preset;
         boolean design = checkedId == R.id.mode_design;
-        presetControls.setVisibility(preset ? View.VISIBLE : View.GONE);
         designControls.setVisibility(design ? View.VISIBLE : View.GONE);
         cloneControls.setVisibility(!preset && !design ? View.VISIBLE : View.GONE);
-        boolean synthesisFields=preset;
-        directionLabel.setVisibility(synthesisFields?View.VISIBLE:View.GONE);directionInput.setVisibility(synthesisFields?View.VISIBLE:View.GONE);
-        speechLabel.setVisibility(synthesisFields?View.VISIBLE:View.GONE);textInput.setVisibility(synthesisFields?View.VISIBLE:View.GONE);textCounter.setVisibility(synthesisFields?View.VISIBLE:View.GONE);
-        tagsCard.setVisibility(synthesisFields?View.VISIBLE:View.GONE);outputResultPanel.setVisibility(synthesisFields?View.VISIBLE:View.GONE);currentResultCard.setVisibility(View.GONE);recentVersionsCard.setVisibility(synthesisFields?View.VISIBLE:View.GONE);
+        currentResultCard.setVisibility(View.GONE);
+        recentVersionsCard.setVisibility(preset ? View.VISIBLE : View.GONE);
+        updateScriptModeVisibility();
         creatorEyebrow.setText(preset?"合成音频":design?"设计音色":"克隆音色");creatorTitle.setText(preset?"选择音色并合成音频":design?"描述你需要的声音":"从授权样本创建音色");creatorDescription.setVisibility(preset?View.GONE:View.VISIBLE);creatorDescription.setText(design?R.string.design_lead_hint:R.string.clone_lead_hint);
         scheduleProjectSave();
     }
@@ -1163,8 +1872,23 @@ public class MainActivity extends Activity {
             Uri target=data.getData();executor.execute(()->{try(OutputStream output=getContentResolver().openOutputStream(target)){if(output==null)throw new IOException("无法创建备份文件。");WorkspaceArchive.exportZip(output,mobileStore,getContentResolver(),getPreferencesStore());getPreferencesStore().edit().putLong("last_backup_at",System.currentTimeMillis()).apply();runOnUiThread(()->{loadWorkspacePage();Toast.makeText(this,"ZIP 工作区备份已导出",Toast.LENGTH_SHORT).show();});}catch(Exception error){runOnUiThread(()->Toast.makeText(this,"导出失败："+errorMessage(error),Toast.LENGTH_LONG).show());}});
             return;
         }
+        if (requestCode == EXPORT_SELECTED_ZIP_REQUEST) {
+            Uri target = data.getData();
+            List<MobileStore.Generation> batch = new ArrayList<>(pendingBulkExportItems);
+            pendingBulkExportItems.clear();
+            executor.execute(() -> {
+                try (OutputStream output = getContentResolver().openOutputStream(target)) {
+                    if (output == null) throw new IOException("无法创建导出 ZIP 文件。");
+                    int count = WorkspaceArchive.exportSelectedAudioZip(output, batch, getContentResolver());
+                    runOnUiThread(() -> Toast.makeText(this, "已批量导出 " + count + " 条音频到 ZIP", Toast.LENGTH_SHORT).show());
+                } catch (Exception error) {
+                    runOnUiThread(() -> Toast.makeText(this, "批量导出失败：" + errorMessage(error), Toast.LENGTH_LONG).show());
+                }
+            });
+            return;
+        }
         if (requestCode == IMPORT_BACKUP_REQUEST) {
-            Uri source=data.getData();new AlertDialog.Builder(this).setTitle("导入备份").setMessage("将以合并方式恢复备份，现有数据不会被覆盖。继续？").setNegativeButton("取消",null).setPositiveButton("合并恢复",(d,w)->executor.execute(()->{try(InputStream input=getContentResolver().openInputStream(source)){if(input==null)throw new IOException("无法读取备份文件。");WorkspaceArchive.importZip(input,getCacheDir(),getFilesDir(),mobileStore,getContentResolver(),getPreferencesStore());runOnUiThread(()->{refreshStudioVoices(null);loadWorkspacePage();Toast.makeText(this,"备份已合并恢复",Toast.LENGTH_SHORT).show();});}catch(Exception error){runOnUiThread(()->Toast.makeText(this,"恢复失败："+errorMessage(error),Toast.LENGTH_LONG).show());}})).show();
+            Uri source=data.getData();new AlertDialog.Builder(this).setTitle("导入备份").setMessage("将以合并方式恢复备份（兼容桌面/Web 与手机备份），现有数据不会被覆盖。继续？").setNegativeButton("取消",null).setPositiveButton("合并恢复",(d,w)->executor.execute(()->{try(InputStream input=getContentResolver().openInputStream(source)){if(input==null)throw new IOException("无法读取备份文件。");WorkspaceArchive.importZip(input,getCacheDir(),getFilesDir(),mobileStore,getContentResolver(),getPreferencesStore());runOnUiThread(()->{refreshProjectSpinner();refreshStudioVoices(null);loadWorkspacePage();Toast.makeText(this,"备份已合并恢复",Toast.LENGTH_SHORT).show();});}catch(Exception error){runOnUiThread(()->Toast.makeText(this,"恢复失败："+errorMessage(error),Toast.LENGTH_LONG).show());}})).show();
             return;
         }
         if (requestCode != PICK_AUDIO_REQUEST) return;
@@ -1195,7 +1919,7 @@ public class MainActivity extends Activity {
             HttpURLConnection connection=(HttpURLConnection)new URL(base+"/chat/completions").openConnection();activeStreamConnection=connection;connection.setRequestMethod("POST");connection.setConnectTimeout(20_000);connection.setReadTimeout(180_000);connection.setDoOutput(true);connection.setRequestProperty("Content-Type","application/json; charset=utf-8");connection.setRequestProperty("Accept","text/event-stream");connection.setRequestProperty("api-key",key);connection.setFixedLengthStreamingMode(body.length);try(OutputStream out=connection.getOutputStream()){out.write(body);}int code=connection.getResponseCode();if(code<200||code>=300)throw new IOException(friendlyError(code));
             int min=AudioTrack.getMinBufferSize(24000,AudioFormat.CHANNEL_OUT_MONO,AudioFormat.ENCODING_PCM_16BIT);streamTrack=new AudioTrack.Builder().setAudioAttributes(new AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA).setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build()).setAudioFormat(new AudioFormat.Builder().setSampleRate(24000).setEncoding(AudioFormat.ENCODING_PCM_16BIT).setChannelMask(AudioFormat.CHANNEL_OUT_MONO).build()).setBufferSizeInBytes(Math.max(min,48000)).setTransferMode(AudioTrack.MODE_STREAM).build();streamTrack.play();
             String contentType=connection.getContentType()==null?"":connection.getContentType();if(contentType.contains("application/json")){JSONObject response=new JSONObject(new String(readStream(connection.getInputStream()),StandardCharsets.UTF_8));String encoded=response.getJSONArray("choices").getJSONObject(0).getJSONObject("message").getJSONObject("audio").optString("data");if(!encoded.isEmpty()){byte[] bytes=Base64.decode(encoded,Base64.DEFAULT);pcm.write(bytes);streamTrack.write(bytes,0,bytes.length);}}else try(BufferedReader reader=new BufferedReader(new InputStreamReader(connection.getInputStream(),StandardCharsets.UTF_8))){String line;while(streamingActive&&(line=reader.readLine())!=null){if(!line.startsWith("data:"))continue;String raw=line.substring(5).trim();if(raw.isEmpty()||"[DONE]".equals(raw))continue;try{JSONObject chunk=new JSONObject(raw);String encoded=chunk.getJSONArray("choices").getJSONObject(0).getJSONObject("delta").getJSONObject("audio").optString("data");if(!encoded.isEmpty()){byte[] bytes=Base64.decode(encoded,Base64.DEFAULT);pcm.write(bytes);streamTrack.write(bytes,0,bytes.length);}}catch(Exception ignored){}}}
-            if(!streamingActive){mobileStore.removeGeneration(generationId);return;}if(pcm.size()==0)throw new IOException("流式响应结束，但没有收到音频数据。");byte[] wav=pcm16ToWav(pcm.toByteArray(),24000);Uri saved=saveAudio(wav,"wav");MobileStore.Generation record=running;record.uri=saved.toString();record.fileName=displayName(saved);record.status="completed";record.size=wav.length;record.elapsedMs=System.currentTimeMillis()-startedAt;record.durationMs=pcm.size()*1000L/(24000*2);mobileStore.addGeneration(record);currentAudioUri=saved;runOnUiThread(()->{showResultMetadata("wav",wav.length);setStatus("试听完成，WAV 已保存。",false);loadRecentVersions();});
+            if(!streamingActive){mobileStore.removeGeneration(generationId);return;}if(pcm.size()==0)throw new IOException("流式响应结束，但没有收到音频数据。");byte[] wav=pcm16ToWav(pcm.toByteArray(),24000);Uri saved=saveAudio(wav,"wav",voice.name,text);MobileStore.Generation record=running;record.uri=saved.toString();record.fileName=displayName(saved);record.status="completed";record.size=wav.length;record.elapsedMs=System.currentTimeMillis()-startedAt;record.durationMs=pcm.size()*1000L/(24000*2);mobileStore.addGeneration(record);currentAudioUri=saved;runOnUiThread(()->{showResultMetadata("wav",wav.length);setStatus("试听完成，WAV 已保存。",false);loadRecentVersions();});
         }catch(Exception error){if(streamingActive){MobileStore.Generation failed=running;failed.status="failed";failed.error=errorMessage(error);failed.elapsedMs=System.currentTimeMillis()-startedAt;mobileStore.addGeneration(failed);runOnUiThread(()->setStatus(errorMessage(error),true));}else mobileStore.removeGeneration(generationId);}
         finally{releaseStream();runOnUiThread(()->{streamingActive=false;instantPreviewButton.setText(R.string.instant_preview);setBusy(false,null);});}});
     }
@@ -1214,7 +1938,7 @@ public class MainActivity extends Activity {
                 JSONObject payload=buildPayloadForVoice(voice,text,direction,format);HttpResult result=requestWithRetry(base+"/chat/completions",key,payload.toString());if(result.code<200||result.code>=300)throw new IOException(friendlyError(result.code));
                 JSONObject body=new JSONObject(result.body);String data=body.getJSONArray("choices").getJSONObject(0).getJSONObject("message").getJSONObject("audio").getString("data");byte[] audio=Base64.decode(data,Base64.DEFAULT);
                 if(previewOnly){Uri uri=savePreviewAudio(audio,format,voice.id);if(voice.id.startsWith("system-"))getPreferencesStore().edit().putString("preview_"+voice.id,uri.toString()).apply();else mobileStore.setPreviewUri(voice.id,uri.toString());currentAudioUri=uri;runOnUiThread(()->{startPlayback(uri);setStatus("试听已生成并播放。",false);refreshStudioVoices(voice.id);});return;}
-                Uri saved=saveAudio(audio,format);record=running;record.uri=saved.toString();record.fileName=displayName(saved);record.status="completed";record.usage=body.optJSONObject("usage")==null?"":body.optJSONObject("usage").toString();record.size=audio.length;record.elapsedMs=System.currentTimeMillis()-startedAt;record.durationMs=audioDuration(saved);mobileStore.addGeneration(record);currentAudioUri=saved;
+                Uri saved=saveAudio(audio,format,voice.name,text);record=running;record.uri=saved.toString();record.fileName=displayName(saved);record.status="completed";record.usage=body.optJSONObject("usage")==null?"":body.optJSONObject("usage").toString();record.size=audio.length;record.elapsedMs=System.currentTimeMillis()-startedAt;record.durationMs=audioDuration(saved);mobileStore.addGeneration(record);currentAudioUri=saved;
                 runOnUiThread(()->{showResult(saved,format,audio.length);if(instant)setStatus("试听已生成并播放，同时保存到最近版本。",false);loadRecentVersions();});
             }catch(Exception error){
                 if(!previewOnly){MobileStore.Generation failed=running;failed.status="failed";failed.error=errorMessage(error);failed.elapsedMs=System.currentTimeMillis()-startedAt;mobileStore.addGeneration(failed);}runOnUiThread(()->{setStatus(errorMessage(error),true);loadRecentVersions();});
@@ -1224,7 +1948,13 @@ public class MainActivity extends Activity {
 
     private JSONObject buildPayloadForVoice(VoiceCatalog.VoiceOption voice,String text,String direction,String format)throws Exception{
         JSONArray messages=new JSONArray();JSONObject audio=new JSONObject().put("format",format);String model=modelForVoice(voice);
-        if("design".equals(voice.kind)){messages.put(message("user",voice.value.isEmpty()?voice.description:voice.value));messages.put(message("assistant",text));audio.put("optimize_text_preview",false);}
+        if("design".equals(voice.kind)){
+            String baseDesc=voice.value.isEmpty()?voice.description:voice.value;
+            String fullDesc=direction.isEmpty()?baseDesc:baseDesc+"\n演绎要求："+direction;
+            messages.put(message("user",fullDesc));
+            messages.put(message("assistant",text));
+            audio.put("optimize_text_preview",false);
+        }
         else if("clone".equals(voice.kind)){if(!direction.isEmpty())messages.put(message("user",direction));messages.put(message("assistant",text));audio.put("voice",cloneVoiceDataUrl(Uri.parse(voice.sampleUri)));}
         else{if(!direction.isEmpty())messages.put(message("user",direction));messages.put(message("assistant",text));audio.put("voice",voice.providerVoiceId);}
         return new JSONObject().put("model",model).put("messages",messages).put("audio",audio);
@@ -1242,7 +1972,11 @@ public class MainActivity extends Activity {
     }
 
     private void loadRecentVersions(){
-        recentVersionsContainer.removeAllViews();MobileStore.GenerationFilter filter=new MobileStore.GenerationFilter();filter.status="completed";List<MobileStore.Generation> items=mobileStore.listGenerations(filter);if(items.size()>5)items=items.subList(0,5);recentVersionsEmpty.setVisibility(items.isEmpty()?View.VISIBLE:View.GONE);
+        recentVersionsContainer.removeAllViews();
+        MobileStore.GenerationFilter filter=new MobileStore.GenerationFilter();
+        filter.status="completed";
+        if(currentProject!=null&&!currentProject.id.isEmpty())filter.projectId=currentProject.id;
+        List<MobileStore.Generation> items=mobileStore.listGenerations(filter);if(items.size()>5)items=items.subList(0,5);recentVersionsEmpty.setVisibility(items.isEmpty()?View.VISIBLE:View.GONE);
         for(MobileStore.Generation item:items){LinearLayout row=new LinearLayout(this);row.setOrientation(LinearLayout.VERTICAL);row.setPadding(8,8,8,12);CheckBox select=new CheckBox(this);select.setText(item.voiceName+" · "+new SimpleDateFormat("HH:mm",Locale.getDefault()).format(new Date(item.createdAt)));select.setChecked(comparisonIds.contains(item.id));select.setOnCheckedChangeListener((button,checked)->{if(checked){if(comparisonIds.size()>=2){button.setChecked(false);Toast.makeText(this,"最多选择 2 个版本",Toast.LENGTH_SHORT).show();return;}comparisonIds.add(item.id);}else comparisonIds.remove(item.id);renderComparison();});row.addView(select);LinearLayout actions=new LinearLayout(this);actions.setOrientation(LinearLayout.HORIZONTAL);Button play=new Button(this);play.setText(R.string.play_audio);play.setAllCaps(false);play.setOnClickListener(v->startPlayback(Uri.parse(item.uri)));Button copy=new Button(this);copy.setText(R.string.copy_configuration);copy.setAllCaps(false);copy.setOnClickListener(v->copyGenerationConfiguration(item));Button download=new Button(this);download.setText(R.string.download);download.setAllCaps(false);download.setOnClickListener(v->requestDownload(Uri.parse(item.uri),item.format,item.fileName));Button regenerate=new Button(this);regenerate.setText(R.string.studio_regenerate);regenerate.setAllCaps(false);regenerate.setOnClickListener(v->regenerateGeneration(item));actions.addView(play,new LinearLayout.LayoutParams(0,LinearLayout.LayoutParams.WRAP_CONTENT,1));actions.addView(copy,new LinearLayout.LayoutParams(0,LinearLayout.LayoutParams.WRAP_CONTENT,1));actions.addView(download,new LinearLayout.LayoutParams(0,LinearLayout.LayoutParams.WRAP_CONTENT,1));actions.addView(regenerate,new LinearLayout.LayoutParams(0,LinearLayout.LayoutParams.WRAP_CONTENT,1));row.addView(actions);recentVersionsContainer.addView(row);}
         renderComparison();
         applyAppearance();
@@ -1254,8 +1988,9 @@ public class MainActivity extends Activity {
         if(voice==null){Toast.makeText(this,"该版本对应的音色已不存在，请到音色库重新选择。",Toast.LENGTH_LONG).show();return;}
         chooseVoice(voice.id);
         textInput.setText(item.text);
-        if(!item.direction.isEmpty())directionInput.setText(item.direction);
-        setStatus("已载入版本配置，点击生成文件重新合成。",false);
+        directionInput.setText(item.direction);
+        formatSpinner.setSelection("mp3".equals(item.format)?1:0);
+        generateSelected(false);
     }
 
     private void copyGenerationConfiguration(MobileStore.Generation item){
@@ -1346,10 +2081,9 @@ public class MainActivity extends Activity {
         }
     }
 
-    private Uri saveAudio(byte[] bytes, String format) throws Exception {
-        String extension = "mp3".equals(format) ? ".mp3" : ".wav";
+    private Uri saveAudio(byte[] bytes, String format, String voiceName, String text) throws Exception {
         String mime = "mp3".equals(format) ? "audio/mpeg" : "audio/wav";
-        String filename = "ShengYu-" + new SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(new Date()) + extension;
+        String filename = WorkspaceArchive.readableAudioFilename(voiceName, text, System.currentTimeMillis(), format, null);
         ContentValues values = new ContentValues();
         values.put(MediaStore.Audio.Media.DISPLAY_NAME, filename);
         values.put(MediaStore.Audio.Media.MIME_TYPE, mime);
@@ -1386,28 +2120,83 @@ public class MainActivity extends Activity {
         setStatus("生成完成，可直接播放或分享。", false);
     }
 
+    private final Runnable playerProgressTick = new Runnable() {
+        @Override public void run() {
+            if (player == null) return;
+            try {
+                int dur = Math.max(0, player.getDuration());
+                int pos = Math.max(0, player.getCurrentPosition());
+                if (!seekingPlayerBar && playerBarSeekbar != null) {
+                    playerBarSeekbar.setMax(Math.max(1, dur));
+                    playerBarSeekbar.setProgress(Math.min(pos, Math.max(1, dur)));
+                }
+                if (playerBarTime != null) playerBarTime.setText(formatClock(pos) + " / " + formatClock(dur));
+                if (player.isPlaying()) handler.postDelayed(this, 200);
+            } catch (Exception ignored) {}
+        }
+    };
+
+    private String formatClock(int ms) {
+        int sec = Math.max(0, ms / 1000);
+        return String.format(Locale.US, "%d:%02d", sec / 60, sec % 60);
+    }
+
+    private void cyclePlaybackSpeed() {
+        playbackSpeedIndex = (playbackSpeedIndex + 1) % PLAYBACK_SPEEDS.length;
+        float speed = PLAYBACK_SPEEDS[playbackSpeedIndex];
+        if (playerBarSpeed != null) playerBarSpeed.setText((speed == Math.floor(speed) ? String.valueOf((int) speed) : String.valueOf(speed)) + "×");
+        applyPlaybackSpeed();
+    }
+
+    private void applyPlaybackSpeed() {
+        if (player == null) return;
+        try {
+            boolean wasPlaying = player.isPlaying();
+            player.setPlaybackParams(player.getPlaybackParams().setSpeed(PLAYBACK_SPEEDS[playbackSpeedIndex]));
+            if (!wasPlaying) player.pause();
+        } catch (Exception ignored) {}
+    }
+
     private void togglePlayback() {
-        if (currentAudioUri == null) return;
+        if (currentAudioUri == null && player == null) return;
         if (player != null && player.isPlaying()) {
             player.pause();
+            handler.removeCallbacks(playerProgressTick);
             playButton.setText(R.string.play_audio);
+            if (playerBarPlayPause != null) playerBarPlayPause.setText(R.string.play_audio);
         } else if (player != null) {
+            applyPlaybackSpeed();
             player.start();
+            handler.post(playerProgressTick);
             playButton.setText(R.string.pause_audio);
-        } else startPlayback(currentAudioUri);
+            if (playerBarPlayPause != null) playerBarPlayPause.setText(R.string.pause_audio);
+        } else if (currentAudioUri != null) {
+            startPlayback(currentAudioUri);
+        }
     }
 
     private void startPlayback(Uri uri) {
         stopAllPlayback();
+        currentAudioUri = uri;
         playButton.setEnabled(false);
         stopPreviewButton.setVisibility(View.VISIBLE);
+        if (playerBar != null) {
+            playerBar.setVisibility(View.VISIBLE);
+            playerBarPlayPause.setText(R.string.pause_audio);
+            playerBarTime.setText("0:00 / 0:00");
+            playerBarSeekbar.setProgress(0);
+        }
         player = new MediaPlayer();
         try {
             player.setDataSource(this, uri);
             player.setOnPreparedListener(mediaPlayer -> {
                 playButton.setEnabled(true);
+                applyPlaybackSpeed();
                 mediaPlayer.start();
                 playButton.setText(R.string.pause_audio);
+                if (playerBarPlayPause != null) playerBarPlayPause.setText(R.string.pause_audio);
+                handler.removeCallbacks(playerProgressTick);
+                handler.post(playerProgressTick);
             });
             player.setOnCompletionListener(mediaPlayer -> {
                 playButton.setText(R.string.play_audio);
@@ -1458,11 +2247,13 @@ public class MainActivity extends Activity {
     }
 
     private void releasePlayer() {
+        handler.removeCallbacks(playerProgressTick);
         if (player != null) {
             player.release();
             player = null;
         }
         if (stopPreviewButton != null) stopPreviewButton.setVisibility(View.GONE);
+        if (playerBar != null) playerBar.setVisibility(View.GONE);
         if (playButton != null) playButton.setText(R.string.play_audio);
     }
 

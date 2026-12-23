@@ -5,6 +5,9 @@ export const projects = sqliteTable("projects", {
   title: text("title").notNull(),
   script: text("script").notNull().default(""),
   defaultMode: text("default_mode").notNull().default("preset"),
+  voiceAssetId: text("voice_asset_id"),
+  direction: text("direction").notNull().default(""),
+  segmentsJson: text("segments_json"),
   createdAt: integer("created_at").notNull(),
   updatedAt: integer("updated_at").notNull(),
 });

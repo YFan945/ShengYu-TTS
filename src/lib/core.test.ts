@@ -10,7 +10,10 @@ import { SYSTEM_VOICES } from "@/lib/voice-catalog";
 import { isSafeBackupPath, trashPurgeAt, TRASH_RETENTION_MS } from "@/lib/workspace-rules";
 import { cloneVoiceSignature, normalizeVoiceText } from "@/lib/voice-dedup";
 import { isTrustedSameOriginRequest } from "@/lib/request-security";
-import { Semaphore } from "@/lib/queue";
+import { QueueCancelledError, Semaphore } from "@/lib/queue";
+import { createRangeAudioResponse } from "@/lib/audio-response";
+import { buildContentDisposition, buildReadableAudioFilename } from "@/lib/audio-filename";
+import { concatWavBuffers } from "@/lib/wav-merge";
 
 describe("MiMo 请求映射", () => {
   it("将预置音色的导演指令放在 user、正文放在 assistant", () => {
@@ -163,5 +166,102 @@ describe("生成队列", () => {
     release();
     const releaseNext = await next;
     releaseNext();
+  });
+
+  it("重复释放许可保持幂等，不破坏并发上限", async () => {
+    const queue = new Semaphore(1);
+    const release1 = await queue.acquire();
+    release1();
+    release1(); // 重复释放应被忽略
+    const release2 = await queue.acquire();
+    const pending = queue.acquire(30);
+    await expect(pending).rejects.toThrow("生成队列繁忙");
+    release2();
+  });
+
+  it("排队期间客户端中止会立即退出队列且不影响后续任务", async () => {
+    const queue = new Semaphore(1);
+    const release1 = await queue.acquire();
+    const controller = new AbortController();
+    const waiting = queue.acquire(5000, controller.signal);
+    controller.abort();
+    await expect(waiting).rejects.toBeInstanceOf(QueueCancelledError);
+    const next = queue.acquire(1000);
+    release1();
+    const releaseNext = await next;
+    releaseNext();
+  });
+});
+
+describe("音频 HTTP Range 响应", () => {
+  const sample = new Uint8Array([0, 1, 2, 3, 4, 5, 6, 7, 8, 9]);
+  const options = { contentType: "audio/wav", cacheControl: "private, max-age=3600" };
+
+  it("无 Range 请求头时返回完整 200 与 Accept-Ranges", async () => {
+    const res = createRangeAudioResponse(new Request("http://localhost/audio"), sample, options);
+    expect(res.status).toBe(200);
+    expect(res.headers.get("Accept-Ranges")).toBe("bytes");
+    expect(res.headers.get("Content-Length")).toBe("10");
+    expect(new Uint8Array(await res.arrayBuffer())).toEqual(sample);
+  });
+
+  it("支持标准区间与后缀区间返回 206 Partial Content", async () => {
+    const partial = createRangeAudioResponse(
+      new Request("http://localhost/audio", { headers: { Range: "bytes=2-5" } }),
+      sample,
+      options,
+    );
+    expect(partial.status).toBe(206);
+    expect(partial.headers.get("Content-Range")).toBe("bytes 2-5/10");
+    expect(new Uint8Array(await partial.arrayBuffer())).toEqual(new Uint8Array([2, 3, 4, 5]));
+
+    const suffix = createRangeAudioResponse(
+      new Request("http://localhost/audio", { headers: { Range: "bytes=-3" } }),
+      sample,
+      options,
+    );
+    expect(suffix.status).toBe(206);
+    expect(suffix.headers.get("Content-Range")).toBe("bytes 7-9/10");
+    expect(new Uint8Array(await suffix.arrayBuffer())).toEqual(new Uint8Array([7, 8, 9]));
+  });
+
+  it("越界 Range 返回 416 Range Not Satisfiable", () => {
+    const res = createRangeAudioResponse(
+      new Request("http://localhost/audio", { headers: { Range: "bytes=20-30" } }),
+      sample,
+      options,
+    );
+    expect(res.status).toBe(416);
+    expect(res.headers.get("Content-Range")).toBe("bytes */10");
+  });
+});
+
+describe("可读文件名与多段 WAV 拼接", () => {
+  it("清理内联标签与非法路径字符并生成可读中文文件名与 RFC 5987 头", () => {
+    const name = buildReadableAudioFilename({
+      voiceName: "冰糖",
+      text: "(唱歌)[轻笑]雨停以后/城市:醒来",
+      createdAt: new Date("2026-12-24T08:00:00Z").getTime(),
+      format: "wav",
+    });
+    expect(name).toBe("冰糖-雨停以后 城市 醒来-20261224.wav");
+    const header = buildContentDisposition(name, true);
+    expect(header).toContain("attachment;");
+    expect(header).toContain("filename*=UTF-8''");
+  });
+
+  it("支持不同采样率 WAV 拼接并准确插入段间静默停顿", () => {
+    // 16kHz 0.5s (8000 samples) + 500ms pause + 24kHz 0.5s (12000 samples) -> 24kHz 1.5s (36000 samples)
+    const seg1 = pcm16ToWav(Buffer.alloc(16000), 16000);
+    const seg2 = pcm16ToWav(Buffer.alloc(24000), 24000);
+    const merged = concatWavBuffers([
+      { bytes: seg1, pauseMs: 500 },
+      { bytes: seg2, pauseMs: 500 },
+    ], 24000);
+    expect(wavDurationMs(merged)).toBe(1500);
+  });
+
+  it("非 WAV 音频在拼接时抛出清晰错误", () => {
+    expect(() => concatWavBuffers([{ bytes: Buffer.from("ID3notwav"), pauseMs: 200 }])).toThrow("仅支持拼接 WAV");
   });
 });

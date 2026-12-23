@@ -34,6 +34,8 @@ sqlite.exec(`
   );
   CREATE INDEX IF NOT EXISTS idx_generations_created ON generations(created_at DESC);
   CREATE INDEX IF NOT EXISTS idx_generations_mode ON generations(mode);
+  CREATE INDEX IF NOT EXISTS idx_generations_project ON generations(project_id);
+  CREATE INDEX IF NOT EXISTS idx_generations_voice ON generations(voice_asset_id);
 `);
 
 function ensureColumn(table: string, column: string, definition: string) {
@@ -41,6 +43,9 @@ function ensureColumn(table: string, column: string, definition: string) {
   if (!columns.some((item) => item.name === column)) sqlite.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`);
 }
 
+for (const [column, definition] of [
+  ["voice_asset_id", "TEXT"], ["direction", "TEXT NOT NULL DEFAULT ''"], ["segments_json", "TEXT"],
+] as const) ensureColumn("projects", column, definition);
 for (const [column, definition] of [
   ["origin", "TEXT NOT NULL DEFAULT 'user'"], ["provider_voice_id", "TEXT"],
   ["language", "TEXT NOT NULL DEFAULT 'zh'"], ["gender", "TEXT NOT NULL DEFAULT 'neutral'"],
@@ -50,6 +55,11 @@ for (const [column, definition] of [
 for (const [column, definition] of [
   ["duration_ms", "INTEGER"], ["voice_snapshot_json", "TEXT"], ["deleted_at", "INTEGER"], ["purge_at", "INTEGER"],
 ] as const) ensureColumn("generations", column, definition);
+sqlite.exec(`
+  CREATE INDEX IF NOT EXISTS idx_voice_assets_kind_origin ON voice_assets(kind, origin);
+  CREATE INDEX IF NOT EXISTS idx_generations_deleted_created ON generations(deleted_at, created_at DESC);
+  CREATE INDEX IF NOT EXISTS idx_generations_purge ON generations(purge_at);
+`);
 
 // 上次进程退出时可能残留 queued/running 状态的记录，冷启动时统一标记为失败。
 sqlite.prepare("UPDATE generations SET status = 'failed', error = '服务重启，上次生成已中断' WHERE status IN ('queued', 'running')").run();

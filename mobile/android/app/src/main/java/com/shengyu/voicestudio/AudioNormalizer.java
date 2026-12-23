@@ -59,15 +59,32 @@ final class AudioNormalizer {
         if(bytes.length<44||bytes[0]!='R'||bytes[1]!='I'||bytes[2]!='F'||bytes[3]!='F'||bytes[8]!='W'||bytes[9]!='A'||bytes[10]!='V'||bytes[11]!='E')return null;
         int offset=12,format=0,channels=0,sampleRate=0,bits=0,dataOffset=-1,dataSize=0;
         while(offset+8<=bytes.length){int size=leInt(bytes,offset+4);if(bytes[offset]=='f'&&bytes[offset+1]=='m'&&bytes[offset+2]=='t'&&bytes[offset+3]==' '&&size>=16&&offset+24<=bytes.length){format=leShort(bytes,offset+8);channels=leShort(bytes,offset+10);sampleRate=leInt(bytes,offset+12);bits=leShort(bytes,offset+22);}else if(bytes[offset]=='d'&&bytes[offset+1]=='a'&&bytes[offset+2]=='t'&&bytes[offset+3]=='a'){dataOffset=offset+8;dataSize=Math.min(size,bytes.length-dataOffset);break;}offset+=8+size+(size&1);}
-        if(format!=1||channels<1||sampleRate<1||bits!=16||dataOffset<0)return null;int frames=dataSize/(channels*2);byte[] mono=new byte[frames*2];for(int frame=0;frame<frames;frame++){int from=dataOffset+frame*channels*2;mono[frame*2]=bytes[from];mono[frame*2+1]=bytes[from+1];}return new Decoded(mono,sampleRate);
+        if(format!=1||channels<1||sampleRate<1||bits!=16||dataOffset<0)return null;int frames=dataSize/(channels*2);byte[] mono=new byte[frames*2];
+        for(int frame=0;frame<frames;frame++){
+            int sum=0;
+            for(int ch=0;ch<channels;ch++){int from=dataOffset+(frame*channels+ch)*2;sum+=(short)((bytes[from]&255)|(bytes[from+1]<<8));}
+            short mixed=(short)Math.max(Short.MIN_VALUE,Math.min(Short.MAX_VALUE,sum/channels));
+            mono[frame*2]=(byte)(mixed&255);mono[frame*2+1]=(byte)((mixed>>>8)&255);
+        }
+        return new Decoded(mono,sampleRate);
     }
     private static int leShort(byte[] bytes,int offset){return(bytes[offset]&255)|((bytes[offset+1]&255)<<8);}
     private static int leInt(byte[] bytes,int offset){return(bytes[offset]&255)|((bytes[offset+1]&255)<<8)|((bytes[offset+2]&255)<<16)|((bytes[offset+3]&255)<<24);}
 
     private static void appendMono(ByteBuffer source,int channels,int encoding,ByteArrayOutputStream output){
         source.order(ByteOrder.nativeOrder());channels=Math.max(1,channels);
-        if(encoding==AudioFormat.ENCODING_PCM_FLOAT){while(source.remaining()>=channels*4){float first=source.getFloat();for(int c=1;c<channels;c++)source.getFloat();writeShort(output,(short)(Math.max(-1f,Math.min(1f,first))*32767f));}}
-        else{while(source.remaining()>=channels*2){short first=source.getShort();for(int c=1;c<channels;c++)source.getShort();writeShort(output,first);}}
+        if(encoding==AudioFormat.ENCODING_PCM_FLOAT){
+            while(source.remaining()>=channels*4){
+                float sum=0f;for(int c=0;c<channels;c++)sum+=source.getFloat();
+                float mixed=sum/channels;
+                writeShort(output,(short)(Math.max(-1f,Math.min(1f,mixed))*32767f));
+            }
+        } else {
+            while(source.remaining()>=channels*2){
+                int sum=0;for(int c=0;c<channels;c++)sum+=source.getShort();
+                writeShort(output,(short)Math.max(Short.MIN_VALUE,Math.min(Short.MAX_VALUE,sum/channels)));
+            }
+        }
     }
 
     private static byte[] trim(byte[] pcm,int sampleRate){int samples=pcm.length/2,start=0,end=samples,threshold=(int)(32767*0.008);while(start<end&&Math.abs(readShort(pcm,start))<threshold)start++;while(end>start&&Math.abs(readShort(pcm,end-1))<threshold)end--;int padding=(int)(sampleRate*0.08);start=Math.max(0,start-padding);end=Math.min(samples,end+padding);byte[] out=new byte[Math.max(0,end-start)*2];System.arraycopy(pcm,start*2,out,0,out.length);return out;}

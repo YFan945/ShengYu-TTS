@@ -14,7 +14,7 @@ const schema = z.object({
 });
 
 export async function POST(request: Request) {
-  const parsed = schema.safeParse(await request.json());
+  const parsed = schema.safeParse(await request.json().catch(() => null));
   if (!parsed.success) return NextResponse.json({ error: "音色设计配方不完整" }, { status: 400 });
   const description = normalizeVoiceText(parsed.data.description);
   const existing = await db.select({ id: voiceAssets.id, description: voiceAssets.description })

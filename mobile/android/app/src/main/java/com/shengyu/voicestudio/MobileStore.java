@@ -26,7 +26,7 @@ final class MobileStore extends SQLiteOpenHelper {
 
     static final class GenerationFilter {
         boolean trash;
-        String query="", mode="", source="", status="";
+        String projectId="", query="", mode="", source="", status="";
         long from, to;
     }
 
@@ -38,16 +38,19 @@ final class MobileStore extends SQLiteOpenHelper {
     }
 
     static final class Project {
-        String id="", title="第一段声音", script="", defaultMode="preset";
+        String id="", title="第一段声音", script="", defaultMode="preset", voiceId="", direction="", segmentsJson="";
         long updatedAt;
     }
 
-    MobileStore(Context context) { super(context, "shengyu-mobile.db", null, 2); }
+    MobileStore(Context context) { super(context, "shengyu-mobile.db", null, 4); }
 
     @Override public void onCreate(SQLiteDatabase db) {
         db.execSQL("CREATE TABLE generations (id TEXT PRIMARY KEY, project_id TEXT, uri TEXT NOT NULL DEFAULT '', file_name TEXT NOT NULL DEFAULT '', text TEXT, direction TEXT, voice_id TEXT, voice_name TEXT, mode TEXT, source TEXT, model TEXT, format TEXT, status TEXT DEFAULT 'completed', usage TEXT, error TEXT, size INTEGER, elapsed_ms INTEGER, duration_ms INTEGER, created_at INTEGER, deleted_at INTEGER DEFAULT 0, purge_at INTEGER DEFAULT 0)");
         db.execSQL("CREATE TABLE voices (id TEXT PRIMARY KEY, kind TEXT NOT NULL, origin TEXT DEFAULT 'user', name TEXT NOT NULL, description TEXT, value TEXT, sample_uri TEXT, preview_uri TEXT, language TEXT DEFAULT 'zh', gender TEXT DEFAULT 'neutral', tags TEXT, preview_text TEXT, authorized INTEGER DEFAULT 0, protected INTEGER DEFAULT 0, favorite INTEGER DEFAULT 0, created_at INTEGER)");
-        db.execSQL("CREATE TABLE projects (id TEXT PRIMARY KEY, title TEXT NOT NULL, script TEXT, default_mode TEXT, updated_at INTEGER)");
+        db.execSQL("CREATE TABLE projects (id TEXT PRIMARY KEY, title TEXT NOT NULL, script TEXT, default_mode TEXT, voice_id TEXT, direction TEXT, segments_json TEXT, updated_at INTEGER)");
+        db.execSQL("CREATE INDEX IF NOT EXISTS idx_generations_deleted_created ON generations(deleted_at, created_at DESC)");
+        db.execSQL("CREATE INDEX IF NOT EXISTS idx_generations_voice ON generations(voice_id)");
+        db.execSQL("CREATE INDEX IF NOT EXISTS idx_generations_project ON generations(project_id)");
     }
 
     @Override public void onUpgrade(SQLiteDatabase db, int oldVersion, int newVersion) {
@@ -62,6 +65,16 @@ final class MobileStore extends SQLiteOpenHelper {
             for (String column : voiceColumns) db.execSQL("ALTER TABLE voices ADD COLUMN " + column);
             db.execSQL("CREATE TABLE IF NOT EXISTS projects (id TEXT PRIMARY KEY, title TEXT NOT NULL, script TEXT, default_mode TEXT, updated_at INTEGER)");
         }
+        if (oldVersion < 3) {
+            db.execSQL("CREATE INDEX IF NOT EXISTS idx_generations_deleted_created ON generations(deleted_at, created_at DESC)");
+            db.execSQL("CREATE INDEX IF NOT EXISTS idx_generations_voice ON generations(voice_id)");
+        }
+        if (oldVersion < 4) {
+            for (String column : new String[]{"voice_id TEXT", "direction TEXT", "segments_json TEXT"}) {
+                try { db.execSQL("ALTER TABLE projects ADD COLUMN " + column); } catch (Exception ignored) {}
+            }
+            db.execSQL("CREATE INDEX IF NOT EXISTS idx_generations_project ON generations(project_id)");
+        }
     }
 
     Project getOrCreateProject() {
@@ -72,8 +85,13 @@ final class MobileStore extends SQLiteOpenHelper {
     }
 
     void saveProject(Project p) {
-        ContentValues v=new ContentValues(); v.put("id",p.id); v.put("title",p.title); v.put("script",p.script); v.put("default_mode",p.defaultMode); v.put("updated_at",p.updatedAt);
+        ContentValues v=new ContentValues(); v.put("id",p.id); v.put("title",p.title); v.put("script",p.script); v.put("default_mode",p.defaultMode); v.put("voice_id",p.voiceId); v.put("direction",p.direction); v.put("segments_json",p.segmentsJson); v.put("updated_at",p.updatedAt);
         getWritableDatabase().insertWithOnConflict("projects",null,v,SQLiteDatabase.CONFLICT_REPLACE);
+    }
+
+    void deleteProject(String id) {
+        if (scalar("SELECT COUNT(*) FROM projects") <= 1) return;
+        getWritableDatabase().delete("projects","id=?",new String[]{id});
     }
 
     List<Project> listProjects() {
@@ -86,6 +104,7 @@ final class MobileStore extends SQLiteOpenHelper {
     List<Generation> listGenerations(boolean trash,String query) { GenerationFilter f=new GenerationFilter(); f.trash=trash; f.query=query==null?"":query; return listGenerations(f); }
     List<Generation> listGenerations(GenerationFilter f) {
         List<String> clauses=new ArrayList<>(); List<String> args=new ArrayList<>(); clauses.add(f.trash?"deleted_at>0":"deleted_at=0");
+        if(f.projectId!=null&&!f.projectId.isEmpty()){clauses.add("project_id=?");args.add(f.projectId);}
         if(!f.query.trim().isEmpty()){clauses.add("(text LIKE ? OR direction LIKE ? OR voice_name LIKE ? OR file_name LIKE ?)");String q="%"+f.query.trim()+"%";for(int i=0;i<4;i++)args.add(q);}
         if(!f.mode.isEmpty()){clauses.add("mode=?");args.add(f.mode);} if(!f.source.isEmpty()){clauses.add("source=?");args.add(f.source);} if(!f.status.isEmpty()){clauses.add("status=?");args.add(f.status);}
         if(f.from>0){clauses.add("created_at>=?");args.add(String.valueOf(f.from));} if(f.to>0){clauses.add("created_at<=?");args.add(String.valueOf(f.to));}
@@ -103,7 +122,15 @@ final class MobileStore extends SQLiteOpenHelper {
     Voice findVoice(String id){try(Cursor c=getReadableDatabase().query("voices",null,"id=?",new String[]{id},null,null,null,"1")){return c.moveToFirst()?readVoice(c):null;}}
     void setFavorite(String id,boolean favorite){ContentValues v=new ContentValues();v.put("favorite",favorite?1:0);getWritableDatabase().update("voices",v,"id=?",new String[]{id});}
     void setPreviewUri(String id,String uri){ContentValues v=new ContentValues();v.put("preview_uri",uri);getWritableDatabase().update("voices",v,"id=?",new String[]{id});}
-    void updateVoiceMetadata(String id,String name,String description){ContentValues v=new ContentValues();v.put("name",name);v.put("description",description);getWritableDatabase().update("voices",v,"id=?",new String[]{id});}
+    void updateVoiceMetadata(String id,String name,String description){
+        Voice existing=findVoice(id);
+        ContentValues v=new ContentValues();v.put("name",name);v.put("description",description);
+        if(existing!=null&&"design".equals(existing.kind)){
+            v.put("value",description);
+            if(!description.equals(existing.description))v.put("preview_uri","");
+        }
+        getWritableDatabase().update("voices",v,"id=?",new String[]{id});
+    }
     void removeVoice(String id){getWritableDatabase().delete("voices","id=?",new String[]{id});}
 
     long[] stats(){
@@ -115,13 +142,13 @@ final class MobileStore extends SQLiteOpenHelper {
     JSONObject exportJson() throws Exception {
         JSONArray generations=new JSONArray();for(Generation g:listAllGenerations())generations.put(generationJson(g));
         JSONArray voices=new JSONArray();for(Voice v:listVoices())voices.put(voiceJson(v));
-        JSONArray projects=new JSONArray();for(Project p:listProjects())projects.put(new JSONObject().put("id",p.id).put("title",p.title).put("script",p.script).put("defaultMode",p.defaultMode).put("updatedAt",p.updatedAt));
+        JSONArray projects=new JSONArray();for(Project p:listProjects())projects.put(new JSONObject().put("id",p.id).put("title",p.title).put("script",p.script).put("defaultMode",p.defaultMode).put("voiceId",p.voiceId).put("direction",p.direction).put("segmentsJson",p.segmentsJson).put("updatedAt",p.updatedAt));
         return new JSONObject().put("schemaVersion",2).put("exportedAt",System.currentTimeMillis()).put("projects",projects).put("generations",generations).put("voices",voices);
     }
 
     void importJson(JSONObject root) throws Exception {
         Map<String,String> projectIds=new HashMap<>(),voiceIds=new HashMap<>();
-        JSONArray projects=root.optJSONArray("projects");if(projects!=null)for(int i=0;i<projects.length();i++){JSONObject o=projects.getJSONObject(i);String old=o.optString("id");Project p=new Project();p.id=uniqueId("projects",old);projectIds.put(old,p.id);p.title=o.optString("title","第一段声音");p.script=o.optString("script");p.defaultMode=o.optString("defaultMode","preset");p.updatedAt=o.optLong("updatedAt",System.currentTimeMillis());saveProject(p);}
+        JSONArray projects=root.optJSONArray("projects");if(projects!=null)for(int i=0;i<projects.length();i++){JSONObject o=projects.getJSONObject(i);String old=o.optString("id");Project p=new Project();p.id=uniqueId("projects",old);projectIds.put(old,p.id);p.title=o.optString("title","第一段声音");p.script=o.optString("script");p.defaultMode=o.optString("defaultMode","preset");p.voiceId=o.optString("voiceId",o.optString("voiceAssetId"));p.direction=o.optString("direction");p.segmentsJson=o.optString("segmentsJson");p.updatedAt=o.optLong("updatedAt",System.currentTimeMillis());saveProject(p);}
         JSONArray voices=root.optJSONArray("voices");if(voices!=null)for(int i=0;i<voices.length();i++){Voice v=voiceFromJson(voices.getJSONObject(i));String old=v.id;v.id=uniqueId("voices",old);voiceIds.put(old,v.id);saveVoice(v);}
         JSONArray generations=root.optJSONArray("generations");if(generations!=null)for(int i=0;i<generations.length();i++){Generation g=generationFromJson(generations.getJSONObject(i));g.id=uniqueId("generations",g.id);if(projectIds.containsKey(g.projectId))g.projectId=projectIds.get(g.projectId);if(voiceIds.containsKey(g.voiceId))g.voiceId=voiceIds.get(g.voiceId);addGeneration(g);}
     }
@@ -134,7 +161,7 @@ final class MobileStore extends SQLiteOpenHelper {
     private Generation readGeneration(Cursor c){Generation g=new Generation();g.id=s(c,"id");g.projectId=s(c,"project_id");g.uri=s(c,"uri");g.fileName=s(c,"file_name");g.text=s(c,"text");g.direction=s(c,"direction");g.voiceId=s(c,"voice_id");g.voiceName=s(c,"voice_name");g.mode=s(c,"mode");g.source=s(c,"source");g.model=s(c,"model");g.format=s(c,"format");g.status=s(c,"status");g.usage=s(c,"usage");g.error=s(c,"error");g.size=l(c,"size");g.elapsedMs=l(c,"elapsed_ms");g.durationMs=l(c,"duration_ms");g.createdAt=l(c,"created_at");g.deletedAt=l(c,"deleted_at");g.purgeAt=l(c,"purge_at");return g;}
     private ContentValues voiceValues(Voice v){ContentValues o=new ContentValues();o.put("id",v.id);o.put("kind",v.kind);o.put("origin",v.origin);o.put("name",v.name);o.put("description",v.description);o.put("value",v.value);o.put("sample_uri",v.sampleUri);o.put("preview_uri",v.previewUri);o.put("language",v.language);o.put("gender",v.gender);o.put("tags",v.tags);o.put("preview_text",v.previewText);o.put("authorized",v.authorized?1:0);o.put("protected",v.protectedVoice?1:0);o.put("favorite",v.favorite?1:0);o.put("created_at",v.createdAt);return o;}
     private Voice readVoice(Cursor c){Voice v=new Voice();v.id=s(c,"id");v.kind=s(c,"kind");v.origin=s(c,"origin");v.name=s(c,"name");v.description=s(c,"description");v.value=s(c,"value");v.sampleUri=s(c,"sample_uri");v.previewUri=s(c,"preview_uri");v.language=s(c,"language");v.gender=s(c,"gender");v.tags=s(c,"tags");v.previewText=s(c,"preview_text");v.authorized=l(c,"authorized")==1;v.protectedVoice=l(c,"protected")==1;v.favorite=l(c,"favorite")==1;v.createdAt=l(c,"created_at");return v;}
-    private Project readProject(Cursor c){Project p=new Project();p.id=s(c,"id");p.title=s(c,"title");p.script=s(c,"script");p.defaultMode=s(c,"default_mode");p.updatedAt=l(c,"updated_at");return p;}
+    private Project readProject(Cursor c){Project p=new Project();p.id=s(c,"id");p.title=s(c,"title");p.script=s(c,"script");p.defaultMode=s(c,"default_mode");p.voiceId=s(c,"voice_id");p.direction=s(c,"direction");p.segmentsJson=s(c,"segments_json");p.updatedAt=l(c,"updated_at");return p;}
 
     private JSONObject generationJson(Generation g)throws Exception{return new JSONObject().put("id",g.id).put("projectId",g.projectId).put("uri",g.uri).put("fileName",g.fileName).put("text",g.text).put("direction",g.direction).put("voiceId",g.voiceId).put("voiceName",g.voiceName).put("mode",g.mode).put("source",g.source).put("model",g.model).put("format",g.format).put("status",g.status).put("usage",g.usage).put("error",g.error).put("size",g.size).put("elapsedMs",g.elapsedMs).put("durationMs",g.durationMs).put("createdAt",g.createdAt).put("deletedAt",g.deletedAt).put("purgeAt",g.purgeAt);}
     private Generation generationFromJson(JSONObject o){Generation g=new Generation();g.id=o.optString("id");g.projectId=o.optString("projectId");g.uri=o.optString("uri");g.fileName=o.optString("fileName");g.text=o.optString("text");g.direction=o.optString("direction");g.voiceId=o.optString("voiceId");g.voiceName=o.optString("voiceName");g.mode=o.optString("mode","preset");g.source=o.optString("source","user");g.model=o.optString("model");g.format=o.optString("format","wav");g.status=o.optString("status","completed");g.usage=o.optString("usage");g.error=o.optString("error");g.size=o.optLong("size");g.elapsedMs=o.optLong("elapsedMs");g.durationMs=o.optLong("durationMs");g.createdAt=o.optLong("createdAt",System.currentTimeMillis());g.deletedAt=o.optLong("deletedAt");g.purgeAt=o.optLong("purgeAt");return g;}

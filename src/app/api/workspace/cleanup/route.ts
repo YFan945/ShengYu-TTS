@@ -1,4 +1,4 @@
-import { eq, isNotNull } from "drizzle-orm";
+import { eq, inArray, isNotNull } from "drizzle-orm";
 import { NextResponse } from "next/server";
 import { db } from "@/lib/db";
 import { generations, voiceAssets } from "@/lib/db/schema";
@@ -12,8 +12,29 @@ export async function POST(request: Request) {
   if (!parsed.success) return NextResponse.json({ error: "未知清理操作" }, { status: 400 });
   const { action } = parsed.data;
   if (action === "expired") return NextResponse.json({ ok: true, count: await purgeExpired() });
-  if (action === "trash") { const rows = await db.select().from(generations).where(isNotNull(generations.deletedAt)); await Promise.all(rows.map((r) => deleteDataFile(r.audioPath))); for (const row of rows) await db.delete(generations).where(eq(generations.id, row.id)); return NextResponse.json({ ok: true, count: rows.length }); }
-  if (action === "previews") { const rows = await db.select().from(voiceAssets); await Promise.all(rows.map((r) => deleteDataFile(r.previewAudioPath))); for (const row of rows) if (row.previewAudioPath) await db.update(voiceAssets).set({ previewAudioPath: null }).where(eq(voiceAssets.id, row.id)); return NextResponse.json({ ok: true }); }
-  if (action === "failed") { const rows = await db.select().from(generations).where(eq(generations.status, "failed")); for (const row of rows) await db.delete(generations).where(eq(generations.id, row.id)); return NextResponse.json({ ok: true, count: rows.length }); }
+  if (action === "trash") {
+    const rows = await db.select({ id: generations.id, audioPath: generations.audioPath }).from(generations).where(isNotNull(generations.deletedAt));
+    if (rows.length) {
+      await Promise.all(rows.map((r) => deleteDataFile(r.audioPath)));
+      await db.delete(generations).where(inArray(generations.id, rows.map((r) => r.id)));
+    }
+    return NextResponse.json({ ok: true, count: rows.length });
+  }
+  if (action === "previews") {
+    const rows = await db.select({ id: voiceAssets.id, previewAudioPath: voiceAssets.previewAudioPath }).from(voiceAssets).where(isNotNull(voiceAssets.previewAudioPath));
+    if (rows.length) {
+      await Promise.all(rows.map((r) => deleteDataFile(r.previewAudioPath)));
+      await db.update(voiceAssets).set({ previewAudioPath: null }).where(inArray(voiceAssets.id, rows.map((r) => r.id)));
+    }
+    return NextResponse.json({ ok: true, count: rows.length });
+  }
+  if (action === "failed") {
+    const rows = await db.select({ id: generations.id, audioPath: generations.audioPath }).from(generations).where(eq(generations.status, "failed"));
+    if (rows.length) {
+      await Promise.all(rows.map((r) => deleteDataFile(r.audioPath)));
+      await db.delete(generations).where(inArray(generations.id, rows.map((r) => r.id)));
+    }
+    return NextResponse.json({ ok: true, count: rows.length });
+  }
   return NextResponse.json({ error: "未知清理操作" }, { status: 400 });
 }
