@@ -3,6 +3,8 @@
 import { useEffect, useState } from "react";
 import { Activity, Check, KeyRound, LoaderCircle, Monitor, MonitorCog, MoonStar, Palette, RotateCcw, Save, Sun, Type, X } from "lucide-react";
 
+import { MimoConsoleLink } from "@/components/mimo-console-link";
+
 type CloseBehavior = "ask" | "exit" | "background";
 type FontSize = "small" | "standard" | "large" | "extra-large";
 type Theme = "iris" | "ocean" | "forest" | "amber";
@@ -233,6 +235,10 @@ export function SettingsClient() {
               <div className="connection-fields">
                 <label>MiMo API Key<input type="password" autoComplete="off" value={apiKey} onChange={(event) => { setApiKey(event.target.value); setClearApiKey(false); }} placeholder={apiKeyConfigured ? "输入新 Key 可替换当前配置" : "输入 MIMO_API_KEY"} /></label>
                 <label>API Base URL<input value={apiBase} onChange={(event) => setApiBase(event.target.value)} spellCheck={false} /></label>
+              </div>
+              <div className="connection-key-help">
+                <MimoConsoleLink />
+                <span>登录创建密钥后，回到这里粘贴并保存。</span>
               </div>
               {apiKeyConfigured && <button className={clearApiKey ? "clear-key active" : "clear-key"} type="button" aria-pressed={clearApiKey} onClick={() => { setClearApiKey((value) => !value); setApiKey(""); }}>{clearApiKey ? <Check size={15} /> : <X size={15} />}{clearApiKey ? "保存后清除当前 Key" : "清除当前 Key"}</button>}
             </div>

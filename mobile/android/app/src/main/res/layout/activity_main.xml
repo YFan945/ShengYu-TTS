@@ -97,6 +97,12 @@
                     android:importantForAutofill="noExcludeDescendants"
                     android:inputType="textPassword"
                     android:singleLine="true" />
+                <Button
+                    android:id="@+id/setup_open_mimo_console"
+                    style="@style/SecondaryButton"
+                    android:layout_width="wrap_content"
+                    android:layout_marginTop="8dp"
+                    android:text="@string/open_mimo_console" />
                 <TextView style="@style/FieldLabel" android:layout_marginTop="14dp" android:text="API Base URL" />
                 <EditText
                     android:id="@+id/base_url_input"
@@ -959,6 +965,12 @@
 
                     <TextView style="@style/FieldLabel" android:layout_marginTop="16dp" android:text="@string/settings_api_key_label" />
                     <EditText android:id="@+id/settings_api_key_input" style="@style/Field" android:hint="@string/settings_api_key_replace_hint" android:importantForAutofill="no" android:inputType="textPassword" />
+                    <Button
+                        android:id="@+id/settings_open_mimo_console"
+                        style="@style/SecondaryButton"
+                        android:layout_width="wrap_content"
+                        android:layout_marginTop="8dp"
+                        android:text="@string/open_mimo_console" />
 
                     <TextView
                         android:layout_width="wrap_content"

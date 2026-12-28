@@ -6,6 +6,8 @@
     <string name="hero_body">无需电脑中转。使用你自己的 MiMo API Key，直接在手机生成、播放和分享声音。</string>
     <string name="cloud_settings">MiMo 云端连接</string>
     <string name="cloud_settings_hint">API Key 使用 Android Keystore 加密保存，只发送给下方 HTTPS 地址。</string>
+    <string name="open_mimo_console">前往 MiMo 控制台</string>
+    <string name="open_mimo_console_failed">无法打开浏览器。可手动访问 MiMo 控制台。</string>
     <string name="api_key_hint">输入 MiMo API Key</string>
     <string name="api_key_saved_hint">API Key 已安全保存 · 留空表示不变</string>
     <string name="base_url_hint">https://api.xiaomimimo.com/v1</string>

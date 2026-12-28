@@ -442,7 +442,12 @@ public class MainActivity extends Activity {
         studioLanguageFilter.setAdapter(new ArrayAdapter<>(this,android.R.layout.simple_spinner_dropdown_item,new String[]{"全部语言","中文","English"}));
         studioGenderFilter.setAdapter(new ArrayAdapter<>(this,android.R.layout.simple_spinner_dropdown_item,new String[]{"全部声线","女声","男声","中性"}));
         modeGroup.setOnCheckedChangeListener((group, checkedId) -> {updateMode(checkedId);int primary=themePrimaryColor();styleModeTabs(primary,themeSoftColor(primary));});
-        healthStatus.setOnClickListener(view -> checkMimoHealth());
+        findViewById(R.id.setup_open_mimo_console).setOnClickListener(view -> openMimoConsole());
+        findViewById(R.id.settings_open_mimo_console).setOnClickListener(view -> openMimoConsole());
+        healthStatus.setOnClickListener(view -> {
+            if (hasSavedApiKey()) checkMimoHealth();
+            else openMimoConsole();
+        });
         saveTestButton.setOnClickListener(view -> saveAndEnterStudio());
         clearKeyButton.setOnClickListener(view -> clearApiKey());
         
@@ -1973,6 +1978,16 @@ public class MainActivity extends Activity {
                 });
             }
         });
+    }
+
+    private void openMimoConsole() {
+        Intent browser = new Intent(Intent.ACTION_VIEW, Uri.parse("https://mimo.mi.com/platform/console/api-keys"));
+        browser.addCategory(Intent.CATEGORY_BROWSABLE);
+        try {
+            startActivity(browser);
+        } catch (android.content.ActivityNotFoundException error) {
+            Toast.makeText(this, R.string.open_mimo_console_failed, Toast.LENGTH_LONG).show();
+        }
     }
 
     private void checkMimoHealth(){

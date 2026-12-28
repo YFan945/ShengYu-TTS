@@ -6,6 +6,7 @@ import { Activity, ArrowDownToLine, Check, Copy, Eraser, FolderPlus, Headphones,
 import { AudioPlayer } from "@/components/audio-player";
 import { ClonePanel } from "@/components/clone-panel";
 import { ConfirmDialog } from "@/components/confirm-dialog";
+import { MimoConsoleLink } from "@/components/mimo-console-link";
 import { InlineAudioPreview } from "@/components/inline-audio-preview";
 import { ScriptSegmentsEditor } from "@/components/script-segments";
 import { VoicePreviewButton } from "@/components/voice-preview-button";
@@ -598,7 +599,10 @@ export function StudioClient() {
         <input className="project-title" disabled={changingProject} aria-label="项目名称" value={project?.title ?? "正在建立项目"} maxLength={120} onChange={(e) => project && setProject({ ...project, title: e.target.value })} />
         {saveError && <p className="status-message" role="alert">{saveError} <button type="button" className="button ghost" disabled={changingProject} onClick={() => void saveDraft()}>重试保存</button></p>}
       </div>
-      {health && !health.configured ? <Link href="/settings" className="health-pill offline" title="前往设置配置 MiMo API Key"><Activity size={15} />等待 API Key</Link> : <button type="button" className={`health-pill ${health?.reachable ? "online" : "offline"}`} onClick={() => void checkHealth()} disabled={checkingHealth} title={`${health?.message || "点击重新检查 MiMo 连接状态"}（点击刷新）`}><Activity size={15} className={checkingHealth ? "spin" : ""} />{checkingHealth ? "检查连接…" : health?.reachable ? "API 已连接" : health?.configured ? "连接异常" : "等待 API Key"}</button>}
+      {health && !health.configured ? <div className="connection-key-actions">
+        <Link href="/settings" className="health-pill offline" title="前往设置配置 MiMo API Key"><Activity size={15} />等待 API Key</Link>
+        <MimoConsoleLink />
+      </div> : <button type="button" className={`health-pill ${health?.reachable ? "online" : "offline"}`} onClick={() => void checkHealth()} disabled={checkingHealth} title={`${health?.message || "点击重新检查 MiMo 连接状态"}（点击刷新）`}><Activity size={15} className={checkingHealth ? "spin" : ""} />{checkingHealth ? "检查连接…" : health?.reachable ? "API 已连接" : health?.configured ? "连接异常" : "等待 API Key"}</button>}
     </header>
     <div className="workflow-tabs" inert={changingProject} role="tablist" aria-label="创作模式">{panels.map(({ id, label, hint, icon: Icon }) => <button key={id} id={`studio-tab-${id}`} className={panel === id ? "active" : ""} onClick={() => setPanel(id)} role="tab" aria-selected={panel === id} aria-controls={`studio-panel-${id}`}><Icon size={18} /><span><strong>{label}</strong><small>{hint}</small></span></button>)}</div>
 

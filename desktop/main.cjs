@@ -4,6 +4,7 @@ const { createServer } = require("node:net");
 const { existsSync, mkdirSync, readFileSync, writeFileSync, appendFileSync } = require("node:fs");
 const path = require("node:path");
 const http = require("node:http");
+const MIMO_CONSOLE_URL = "https://mimo.mi.com/platform/console/api-keys";
 const { createUpdater, supportsUpdates } = require("./updates.cjs");
 
 function configureUserDataPath() {
@@ -321,13 +322,20 @@ async function createWindow() {
       type: "info",
       title: "配置 MiMo API Key",
       message: "声屿已经可以使用，但生成真实音频前需要配置 MiMo API Key。",
-      detail: "建议直接在应用设置中填写，保存后立即生效；也可以手动编辑本机配置文件。",
-      buttons: ["前往设置", "打开配置文件位置", "稍后配置"],
+      detail: "可在 MiMo 控制台登录并创建密钥，再回到声屿设置粘贴保存。",
+      buttons: ["前往设置", "前往 MiMo 控制台", "打开配置文件位置", "稍后配置"],
       defaultId: 0,
-      cancelId: 2,
+      cancelId: 3,
     });
-    if (result.response === 0) await mainWindow.loadURL(`${url}/settings`);
-    if (result.response === 1) shell.showItemInFolder(configFile);
+    if (result.response === 0 || result.response === 1) {
+      if (result.response === 1) {
+        await shell.openExternal(MIMO_CONSOLE_URL).catch(() => {
+          dialog.showErrorBox("无法打开 MiMo 控制台", MIMO_CONSOLE_URL);
+        });
+      }
+      await mainWindow?.loadURL(url + "/settings");
+    }
+    if (result.response === 2) shell.showItemInFolder(configFile);
   }
 }
 

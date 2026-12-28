@@ -36,6 +36,8 @@
 
 最简单的方式是双击项目根目录中的 **`启动声屿.cmd`**。启动器会自动安装缺失依赖、构建最新版本、在后台启动服务并打开浏览器。使用完毕后双击 **`停止声屿.cmd`** 关闭后台服务。
 
+可从创作台或设置打开 [MiMo 控制台](https://mimo.mi.com/platform/console/api-keys)，登录并创建 API Key。
+
 首次使用前，可将 `.env.example` 复制为 `.env.local` 并填写 API Key；未配置时应用仍能打开，但不能生成真实音频。
 
 也可以使用命令行启动：
@@ -64,8 +66,8 @@ npm.cmd run dev
 
 已提供两种 Windows x64 版本：
 
-- `ShengYu-Setup-0.4.0.exe`：安装时可分别选择应用核心代码目录和完整应用数据目录，并可勾选是否添加桌面快捷方式。
-- `ShengYu-Portable-0.4.0.exe`：无需安装，双击即可运行；所有系统层文件名和临时解压路径均使用英文名称。
+- `ShengYu-Setup-0.4.1.exe`：安装时可分别选择应用核心代码目录和完整应用数据目录，并可勾选是否添加桌面快捷方式。
+- `ShengYu-Portable-0.4.1.exe`：无需安装，双击即可运行；所有系统层文件名和临时解压路径均使用英文名称。
 
 桌面应用会在本机启动内置服务，不依赖浏览器，也不要求电脑另外安装 Node.js。安装版会将所选数据位置写入应用安装目录中的 `data-location.txt`，并在启动早期设置 Electron `userData`。数据库、媒体、API 配置、缓存和日志因此都会进入该目录。默认位置为：
 
@@ -99,7 +101,7 @@ npm.cmd run desktop:dist
 
 从 v0.4.0 开始，安装版会在启动约 15 秒后检查 [GitHub Releases](https://github.com/YFan945/ShengYu-TTS/releases)，运行期间每 6 小时复查。发现较新的正式版时在后台下载并校验安装包，下载完成后可选择重启安装或稍后处理。也可以从「帮助 → 检查更新」或系统托盘手动检查。更新继续使用原安装目录和应用数据目录。
 
-已安装 v0.3.0 或更早版本的用户需先运行一次 v0.4.0 安装包完成覆盖升级。便携版继续从 Releases 手动下载。
+已安装 v0.3.0 或更早版本的用户需先运行一次最新版安装包完成覆盖升级。便携版继续从 Releases 手动下载。
 
 发布 Windows 新版时，更新 `desktop/package.json` 与对应锁文件的版本，运行 `npm.cmd run desktop:dist`，将同一次构建产生的安装包、`latest.yml` 和 `*.exe.blockmap` 附到同版本的公开正式 Release。Git 标签使用 `v<版本号>`，例如 `v0.4.0`。构建命令仅生成本地产物。发布前保持 GitHub 发行附件和版本清单一致。
 
@@ -137,7 +139,7 @@ npm.cmd run mobile:android:setup
 npm.cmd run mobile:android:build
 ```
 
-产物为 `dist-mobile/ShengYu-Android-0.3.0.apk`。它使用 Android 调试签名，适合侧载和功能验收；发布到应用商店前必须改用长期保存的正式签名密钥。独立版与桌面/Web 端支持双向 ZIP 备份合并恢复。
+产物为 `dist-mobile/ShengYu-Android-0.4.1.apk`。它使用 Android 调试签名，适合侧载和功能验收；发布到应用商店前必须改用长期保存的正式签名密钥。独立版与桌面/Web 端支持双向 ZIP 备份合并恢复。
 
 桌面/Web 与 Android 的功能一致性清单位于 `mobile/android/PARITY_CONTRACT.md`，可执行静态契约检查：
 
