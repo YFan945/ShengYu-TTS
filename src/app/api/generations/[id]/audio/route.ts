@@ -1,3 +1,4 @@
+import { localApi } from "@/lib/request-security";
 import { NextResponse } from "next/server";
 import { getGeneration, toGenerationDto } from "@/lib/generation-store";
 import { serveDataAudio } from "@/lib/audio-response";
@@ -6,7 +7,7 @@ import { audioContentType } from "@/lib/storage";
 
 export const runtime = "nodejs";
 
-export async function GET(request: Request, { params }: { params: Promise<{ id: string }> }) {
+export const GET = localApi(async function GET(request: Request, { params }: { params: Promise<{ id: string }> }) {
   const { id } = await params;
   const row = await getGeneration(id);
   if (!row?.audioPath) return NextResponse.json({ error: "音频不存在" }, { status: 404 });
@@ -26,5 +27,5 @@ export async function GET(request: Request, { params }: { params: Promise<{ id: 
     cacheControl: "private, max-age=31536000, immutable",
     notFoundMessage: "音频文件不存在或已被清理",
   });
-}
+});
 

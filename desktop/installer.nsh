@@ -79,6 +79,7 @@ Function ShengYuDataPageLeave
     Abort
   ${EndIf}
 
+  GetFullPathName $ShengYuDataDir "$ShengYuDataDir"
   ${GetRoot} "$ShengYuDataDir" $0
   ${If} $ShengYuDataDir == $0
     MessageBox MB_ICONSTOP|MB_OK "不能把磁盘根目录作为应用数据目录。"
@@ -91,10 +92,23 @@ Function ShengYuDataPageLeave
     Abort
   ${EndIf}
 
-  StrLen $1 "$INSTDIR"
+  GetFullPathName $3 "$INSTDIR"
+  ${If} $ShengYuDataDir == $3
+    MessageBox MB_ICONSTOP|MB_OK "应用数据目录与安装目录不能相同。"
+    Abort
+  ${EndIf}
+  StrCpy $4 "$3\"
+  StrLen $1 $4
   StrCpy $2 "$ShengYuDataDir" $1
-  ${If} $2 == "$INSTDIR"
-    MessageBox MB_ICONSTOP|MB_OK "应用数据目录必须位于应用核心代码目录之外。"
+  ${If} $2 == $4
+    MessageBox MB_ICONSTOP|MB_OK "应用数据目录必须位于安装目录之外。"
+    Abort
+  ${EndIf}
+  StrCpy $4 "$ShengYuDataDir\"
+  StrLen $1 $4
+  StrCpy $2 $3 $1
+  ${If} $2 == $4
+    MessageBox MB_ICONSTOP|MB_OK "安装目录必须位于应用数据目录之外。"
     Abort
   ${EndIf}
 

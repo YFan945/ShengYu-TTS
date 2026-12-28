@@ -9,7 +9,7 @@ import { bulkActionSchema, cleanupActionSchema, type GenerationRequest } from "@
 import { SYSTEM_VOICES } from "@/lib/voice-catalog";
 import { isSafeBackupPath, trashPurgeAt, TRASH_RETENTION_MS } from "@/lib/workspace-rules";
 import { cloneVoiceSignature, normalizeVoiceText } from "@/lib/voice-dedup";
-import { isTrustedSameOriginRequest } from "@/lib/request-security";
+import { isTrustedSameOriginRequest, localApi } from "@/lib/request-security";
 import { QueueCancelledError, Semaphore } from "@/lib/queue";
 import { createRangeAudioResponse } from "@/lib/audio-response";
 import { buildContentDisposition, buildReadableAudioFilename } from "@/lib/audio-filename";
@@ -64,6 +64,20 @@ describe("音频与文件安全", () => {
     expect(isTrustedSameOriginRequest(desktopRequest)).toBe(true);
     expect(isTrustedSameOriginRequest(externalRequest)).toBe(false);
   });
+  it("在执行路由前验证来源，并为本地 API 设置同源资源策略", async () => {
+    let called = 0;
+    const handler = localApi(() => { called++; return Response.json({ ok: true }); });
+    const local = "http://127.0.0.1:3000/api/workspace/backup";
+    expect((await handler(new Request(local, { headers: { "sec-fetch-site": "cross-site" } }))).status).toBe(403);
+    expect((await handler(new Request(local, { headers: { origin: "http://127.0.0.1:3001" } }))).status).toBe(403);
+    expect((await handler(new Request(local, { headers: { host: "example.org", "x-forwarded-host": "127.0.0.1:3000" } }))).status).toBe(403);
+    expect(called).toBe(0);
+    const response = await handler(new Request(local));
+    expect(response.headers.get("cross-origin-resource-policy")).toBe("same-origin");
+    expect(response.headers.get("cache-control")).toBe("no-store");
+    expect(called).toBe(1);
+  });
+
 });
 
 describe("系统音色与本地数据规则", () => {
@@ -111,6 +125,29 @@ describe("MiMo 响应集成", () => {
     process.env.MIMO_API_KEY = "test"; process.env.MIMO_API_BASE = `http://127.0.0.1:${address.port}/v1`;
     const result = await generateSpeech({ mode: "preset", text: "测试", direction: "", voice: "冰糖", format: "wav" });
     expect(result.bytes.toString()).toBe("audio"); expect(requests).toBe(2);
+  });
+
+
+  it("不会跟随上游重定向发送 MiMo 凭据", async () => {
+    let destinationCalls = 0;
+    server = createServer((req, res) => {
+      if (req.url === "/v1/chat/completions") {
+        res.writeHead(302, { location: "/different-endpoint" });
+      } else {
+        destinationCalls += 1;
+        res.writeHead(400);
+      }
+      res.end();
+    });
+    server.listen(0, "127.0.0.1");
+    await once(server, "listening");
+    const address = server.address();
+    if (!address || typeof address === "string") throw new Error("server failed");
+    process.env.MIMO_API_KEY = "test";
+    process.env.MIMO_API_BASE = "http://127.0.0.1:" + address.port + "/v1";
+    await expect(generateSpeech({ mode: "preset", text: "测试", direction: "", voice: "冰糖", format: "wav" }))
+      .rejects.toMatchObject({ status: 502 });
+    expect(destinationCalls).toBe(0);
   });
 
   it("解析 SSE 中的音频块并忽略 DONE", async () => {
@@ -166,6 +203,23 @@ describe("生成队列", () => {
     release();
     const releaseNext = await next;
     releaseNext();
+  });
+
+
+  it("在释放时保留排队任务的并发名额", async () => {
+    const queue = new Semaphore(1, 1);
+    const releaseFirst = await queue.acquire();
+    const second = queue.acquire();
+    await expect(queue.acquire()).rejects.toThrow("队列繁忙");
+    releaseFirst();
+    let acquired = false;
+    const third = queue.acquire().then((release) => { acquired = true; return release; });
+    const releaseSecond = await second;
+    expect(acquired).toBe(false);
+    releaseSecond();
+    const releaseThird = await third;
+    expect(acquired).toBe(true);
+    releaseThird();
   });
 
   it("重复释放许可保持幂等，不破坏并发上限", async () => {

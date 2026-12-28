@@ -1283,11 +1283,14 @@ public class MainActivity extends Activity {
             try {
                 List<WavMerger.SegmentBytes> parts = new ArrayList<>();
                 List<String> texts = new ArrayList<>();
+                long inputBytes = 0;
                 for (int index = 0; index < ready.size(); index++) {
                     ScriptSegment seg = ready.get(index);
                     byte[] bytes;
                     try { bytes = readRawUri(Uri.parse(seg.audioUri)); }
                     catch (Exception error) { throw new IOException("第 " + (index + 1) + " 段音频文件已缺失，请重新生成该段。", error); }
+                    inputBytes += bytes.length;
+                    if (inputBytes > WavMerger.MAX_MERGED_AUDIO_BYTES) throw new IOException("所选音频超过 160 MB，请分批导出。");
                     parts.add(new WavMerger.SegmentBytes(bytes, seg.pauseMs));
                     texts.add(seg.text.trim());
                 }
@@ -2020,13 +2023,15 @@ public class MainActivity extends Activity {
         if (value.endsWith("/")) value = value.substring(0, value.length() - 1);
         if (value.endsWith("/chat/completions")) value = value.substring(0, value.length() - "/chat/completions".length());
         URI uri = new URI(value);
-        if (!"https".equalsIgnoreCase(uri.getScheme()) || uri.getHost() == null) {
+        if (!"https".equalsIgnoreCase(uri.getScheme()) || uri.getHost() == null ||
+            uri.getRawUserInfo() != null || uri.getRawQuery() != null || uri.getRawFragment() != null) {
             throw new IllegalArgumentException("API Base URL 必须是有效的 HTTPS 地址。");
         }
         return value;
     }
 
     private String saveSettings() throws Exception {
+        String base = normalizeBaseUrl();
         String enteredKey = apiKeyInput.getText().toString().trim();
         if (!enteredKey.isEmpty()) {
             securePreferences.setApiKey(enteredKey);
@@ -2035,7 +2040,6 @@ public class MainActivity extends Activity {
         }
         String key = securePreferences.getApiKey();
         if (key.isEmpty()) throw new IllegalArgumentException("请先填写 MiMo API Key。");
-        String base = normalizeBaseUrl();
         getPreferencesStore().edit().putString("api_base", base).apply();
         return key;
     }
@@ -2142,7 +2146,7 @@ public class MainActivity extends Activity {
         final String key,base;try{key=saveSettings();base=normalizeBaseUrl();}catch(Exception error){setStatus(error.getMessage(),true);return;}final long startedAt=System.currentTimeMillis();final String generationId=java.util.UUID.randomUUID().toString();MobileStore.Generation running=new MobileStore.Generation();running.id=generationId;running.projectId=currentProject==null?"":currentProject.id;running.text=text;running.direction=direction;running.voiceId=voice.id;running.voiceName=voice.name;running.mode=voice.kind;running.source=voice.origin;running.model=modelForVoice(voice);running.format="pcm16";running.status="running";running.createdAt=startedAt;mobileStore.addGeneration(running);streamingActive=true;instantPreviewButton.setText("关闭即时试听");setBusy(true,"正在建立低延迟音频流…");
         executor.execute(()->{ByteArrayOutputStream pcm=new ByteArrayOutputStream();try{
             JSONObject payload=buildPayloadForVoice(voice,text,direction,"pcm16");payload.getJSONObject("audio").put("format","pcm16");payload.put("stream",true);byte[] body=payload.toString().getBytes(StandardCharsets.UTF_8);
-            HttpURLConnection connection=(HttpURLConnection)new URL(base+"/chat/completions").openConnection();activeStreamConnection=connection;connection.setRequestMethod("POST");connection.setConnectTimeout(20_000);connection.setReadTimeout(180_000);connection.setDoOutput(true);connection.setRequestProperty("Content-Type","application/json; charset=utf-8");connection.setRequestProperty("Accept","text/event-stream");connection.setRequestProperty("api-key",key);connection.setFixedLengthStreamingMode(body.length);try(OutputStream out=connection.getOutputStream()){out.write(body);}int code=connection.getResponseCode();if(code<200||code>=300)throw new IOException(friendlyError(code));
+            HttpURLConnection connection=(HttpURLConnection)new URL(base+"/chat/completions").openConnection();activeStreamConnection=connection;connection.setInstanceFollowRedirects(false);connection.setRequestMethod("POST");connection.setConnectTimeout(20_000);connection.setReadTimeout(180_000);connection.setDoOutput(true);connection.setRequestProperty("Content-Type","application/json; charset=utf-8");connection.setRequestProperty("Accept","text/event-stream");connection.setRequestProperty("api-key",key);connection.setFixedLengthStreamingMode(body.length);try(OutputStream out=connection.getOutputStream()){out.write(body);}int code=connection.getResponseCode();if(code<200||code>=300)throw new IOException(friendlyError(code));
             int min=AudioTrack.getMinBufferSize(24000,AudioFormat.CHANNEL_OUT_MONO,AudioFormat.ENCODING_PCM_16BIT);streamTrack=new AudioTrack.Builder().setAudioAttributes(new AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA).setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build()).setAudioFormat(new AudioFormat.Builder().setSampleRate(24000).setEncoding(AudioFormat.ENCODING_PCM_16BIT).setChannelMask(AudioFormat.CHANNEL_OUT_MONO).build()).setBufferSizeInBytes(Math.max(min,48000)).setTransferMode(AudioTrack.MODE_STREAM).build();streamTrack.play();
             String contentType=connection.getContentType()==null?"":connection.getContentType();if(contentType.contains("application/json")){JSONObject response=new JSONObject(new String(readStream(connection.getInputStream()),StandardCharsets.UTF_8));String encoded=response.getJSONArray("choices").getJSONObject(0).getJSONObject("message").getJSONObject("audio").optString("data");if(!encoded.isEmpty()){byte[] bytes=Base64.decode(encoded,Base64.DEFAULT);pcm.write(bytes);streamTrack.write(bytes,0,bytes.length);}}else try(BufferedReader reader=new BufferedReader(new InputStreamReader(connection.getInputStream(),StandardCharsets.UTF_8))){String line;while(streamingActive&&(line=reader.readLine())!=null){if(!line.startsWith("data:"))continue;String raw=line.substring(5).trim();if(raw.isEmpty()||"[DONE]".equals(raw))continue;try{JSONObject chunk=new JSONObject(raw);String encoded=chunk.getJSONArray("choices").getJSONObject(0).getJSONObject("delta").getJSONObject("audio").optString("data");if(!encoded.isEmpty()){byte[] bytes=Base64.decode(encoded,Base64.DEFAULT);pcm.write(bytes);streamTrack.write(bytes,0,bytes.length);}}catch(Exception ignored){}}}
             if(!streamingActive){mobileStore.removeGeneration(generationId);return;}if(pcm.size()==0)throw new IOException("流式响应结束，但没有收到音频数据。");byte[] wav=pcm16ToWav(pcm.toByteArray(),24000);Uri saved=saveAudio(wav,"wav",voice.name,text);MobileStore.Generation record=running;record.uri=saved.toString();record.fileName=displayName(saved);record.status="completed";record.size=wav.length;record.elapsedMs=System.currentTimeMillis()-startedAt;record.durationMs=pcm.size()*1000L/(24000*2);mobileStore.addGeneration(record);currentAudioUri=saved;runOnUiThread(()->{showResultMetadata("wav",wav.length);setStatus("试听完成，WAV 已保存。",false);loadRecentVersions();});
@@ -2279,30 +2283,37 @@ public class MainActivity extends Activity {
 
     private HttpResult request(String url, String method, String key, String body) throws Exception {
         HttpURLConnection connection = (HttpURLConnection) new URL(url).openConnection();
-        connection.setRequestMethod(method);
-        connection.setConnectTimeout(20_000);
-        connection.setReadTimeout(180_000);
-        connection.setRequestProperty("Accept", "application/json");
-        connection.setRequestProperty("api-key", key);
-        if (body != null) {
-            byte[] bytes = body.getBytes(StandardCharsets.UTF_8);
-            connection.setDoOutput(true);
-            connection.setRequestProperty("Content-Type", "application/json; charset=utf-8");
-            connection.setFixedLengthStreamingMode(bytes.length);
-            try (OutputStream output = connection.getOutputStream()) { output.write(bytes); }
+        connection.setInstanceFollowRedirects(false);
+        try {
+            connection.setRequestMethod(method);
+            connection.setConnectTimeout(20_000);
+            connection.setReadTimeout(180_000);
+            connection.setRequestProperty("Accept", "application/json");
+            connection.setRequestProperty("api-key", key);
+            if (body != null) {
+                byte[] bytes = body.getBytes(StandardCharsets.UTF_8);
+                connection.setDoOutput(true);
+                connection.setRequestProperty("Content-Type", "application/json; charset=utf-8");
+                connection.setFixedLengthStreamingMode(bytes.length);
+                try (OutputStream output = connection.getOutputStream()) { output.write(bytes); }
+            }
+            int code = connection.getResponseCode();
+            InputStream stream = code >= 200 && code < 400 ? connection.getInputStream() : connection.getErrorStream();
+            String responseBody = stream == null ? "" : new String(readStream(stream), StandardCharsets.UTF_8);
+            return new HttpResult(code, responseBody);
+        } finally {
+            connection.disconnect();
         }
-        int code = connection.getResponseCode();
-        InputStream stream = code >= 200 && code < 400 ? connection.getInputStream() : connection.getErrorStream();
-        String responseBody = stream == null ? "" : new String(readStream(stream), StandardCharsets.UTF_8);
-        connection.disconnect();
-        return new HttpResult(code, responseBody);
     }
 
     private byte[] readStream(InputStream input) throws IOException {
         try (InputStream source = input; ByteArrayOutputStream output = new ByteArrayOutputStream()) {
             byte[] buffer = new byte[8192];
             int read;
-            while ((read = source.read(buffer)) >= 0) output.write(buffer, 0, read);
+            while ((read = source.read(buffer)) != -1) {
+                if (output.size() + read > 32 * 1024 * 1024) throw new IOException("MiMo 响应超过大小限制。");
+                output.write(buffer, 0, read);
+            }
             return output.toByteArray();
         }
     }

@@ -143,6 +143,7 @@ function parseEnvFile(file) {
     const separator = line.indexOf("=");
     if (separator < 1) continue;
     const key = line.slice(0, separator).trim();
+    if (key !== "MIMO_API_KEY" && key !== "MIMO_API_BASE") continue;
     let value = line.slice(separator + 1).trim();
     if ((value.startsWith('"') && value.endsWith('"')) || (value.startsWith("'") && value.endsWith("'"))) value = value.slice(1, -1);
     if (!(key in process.env)) process.env[key] = value;
@@ -159,8 +160,11 @@ function loadLocalConfiguration() {
       "",
     ].join("\r\n"), "utf8");
   }
-  const executableConfig = path.join(path.dirname(process.execPath), ".env.local");
-  for (const file of [userConfig, executableConfig, path.join(process.cwd(), ".env.local"), path.join(process.cwd(), ".env")]) parseEnvFile(file);
+  parseEnvFile(userConfig);
+  if (!app.isPackaged) {
+    parseEnvFile(path.join(process.cwd(), ".env.local"));
+    parseEnvFile(path.join(process.cwd(), ".env"));
+  }
   return userConfig;
 }
 
@@ -226,9 +230,21 @@ function waitForServer(url, timeoutMs = 30000) {
   return new Promise((resolve, reject) => {
     const check = () => {
       const request = http.get(url, (response) => {
-        response.resume();
-        if (response.statusCode && response.statusCode < 500) return resolve();
-        retry();
+        response.setEncoding("utf8");
+        let body = "";
+        response.on("data", (chunk) => {
+          body += chunk;
+          if (body.length > 4096) request.destroy();
+        });
+        response.on("end", () => {
+          if (response.statusCode === 200) {
+            try {
+              const health = JSON.parse(body);
+              if (health.app === "shengyu" && health.ready === true) return resolve();
+            } catch { /* Wait until the expected local server is ready. */ }
+          }
+          retry();
+        });
       });
       request.setTimeout(1500, () => request.destroy());
       request.on("error", retry);
@@ -272,8 +288,8 @@ async function startLocalServer() {
     serverProcess = null;
     if (!quitting && mainWindow) mainWindow.webContents.send("server-exited");
   });
-  const url = `http://127.0.0.1:${port}`;
-  await waitForServer(url);
+  const url = "http://127.0.0.1:" + port;
+  await waitForServer(url + "/api/health/local");
   return url;
 }
 
@@ -304,6 +320,14 @@ async function createWindow() {
       sandbox: true,
     },
   });
+  const keepLocal = (event, target) => {
+    try {
+      if (new URL(event.url || target).origin === url) return;
+    } catch { /* Block invalid navigation targets. */ }
+    event.preventDefault();
+  };
+  mainWindow.webContents.on("will-navigate", keepLocal);
+  mainWindow.webContents.on("will-redirect", keepLocal);
   mainWindow.webContents.setWindowOpenHandler(({ url: target }) => {
     if (/^https?:/i.test(target)) void shell.openExternal(target);
     return { action: "deny" };

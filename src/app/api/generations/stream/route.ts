@@ -1,3 +1,4 @@
+import { localApi, readApiJson } from "@/lib/request-security";
 import { synthesisRequestSchema, type StreamEvent } from "@/lib/types";
 import { createGeneration, getGeneration, toGenerationDto, updateGeneration } from "@/lib/generation-store";
 import { MimoApiError, modelForMode, openSpeechStream, readAudioStream } from "@/lib/mimo";
@@ -8,8 +9,8 @@ import { getVoice, resolveSynthesisRequest, voiceSnapshot } from "@/lib/voice-st
 
 export const runtime = "nodejs";
 
-export async function POST(request: Request) {
-  const parsed = synthesisRequestSchema.safeParse(await request.json().catch(() => null));
+export const POST = localApi(async function POST(request: Request) {
+  const parsed = synthesisRequestSchema.safeParse(await readApiJson(request));
   if (!parsed.success) return Response.json({ error: parsed.error.issues[0]?.message || "生成参数无效" }, { status: 400 });
   const voice = await getVoice(parsed.data.voiceAssetId);
   if (!voice) return Response.json({ error: "所选音色不存在或已删除" }, { status: 404 });
@@ -34,10 +35,10 @@ export async function POST(request: Request) {
     if (clientGone) return;
     clientGone = true;
     upstream.abort();
-    releaseOnce();
-    void updateGeneration(id, { status: "failed", error: "客户端中断了本次生成", elapsedMs: Date.now() - startedAt });
+
   };
   request.signal.addEventListener("abort", disconnect, { once: true });
+  if (request.signal.aborted) disconnect();
 
   const send = (controller: ReadableStreamDefaultController, event: StreamEvent) => {
     if (!clientGone) controller.enqueue(encoder.encode(`${JSON.stringify(event)}\n`));
@@ -47,6 +48,7 @@ export async function POST(request: Request) {
     async start(controller) {
       send(controller, { type: "metadata", generationId: id, sampleRate: 24000 });
       const buffers: Buffer[] = [];
+      let saved = false;
       try {
         release = await generationQueue.acquire(120_000, upstream.signal);
         if (clientGone) return;
@@ -63,6 +65,7 @@ export async function POST(request: Request) {
         await updateGeneration(id, { status: "completed", audioPath, durationMs: wavDurationMs(wav), elapsedMs: Date.now() - startedAt });
         const row = await getGeneration(id);
         if (!row) throw new Error("生成记录写入失败");
+        saved = true;
         send(controller, { type: "done", generation: toGenerationDto(row) });
       } catch (error) {
         if (clientGone) return;
@@ -72,6 +75,9 @@ export async function POST(request: Request) {
       } finally {
         request.signal.removeEventListener("abort", disconnect);
         releaseOnce();
+        if (clientGone && !saved) {
+          await updateGeneration(id, { status: "failed", error: "客户端中断了本次生成", elapsedMs: Date.now() - startedAt });
+        }
         if (!clientGone) controller.close();
       }
     },
@@ -83,4 +89,4 @@ export async function POST(request: Request) {
   return new Response(stream, {
     headers: { "Content-Type": "application/x-ndjson; charset=utf-8", "Cache-Control": "no-store", "X-Generation-Id": id },
   });
-}
+});

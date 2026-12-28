@@ -36,6 +36,16 @@ describe("多角色脚本", () => {
     expect(result[3]).toMatchObject({ role: "旁白", voiceAssetId: "new", generationId: null, audioUrl: null });
   });
 
+
+  it("在导入前拒绝不支持的文件和超限的备份清单", async () => {
+    const { restoreBackup } = await import("@/lib/workspace");
+    const { MAX_BACKUP_MANIFEST_BYTES } = await import("@/lib/workspace-rules");
+    await expect(restoreBackup(zipSync({ "manifest.json": strToU8("{}"), "notes.txt": strToU8("notes") })))
+      .rejects.toThrow("备份包含不支持的条目");
+    await expect(restoreBackup(zipSync({ "manifest.json": new Uint8Array(MAX_BACKUP_MANIFEST_BYTES + 1) })))
+      .rejects.toThrow("备份解压大小超过限制");
+  });
+
   it("恢复 Android 备份并再次恢复 Web ZIP，项目中的分段、音色与音频保持关联", async () => {
     const { createBackup, restoreBackup } = await import("@/lib/workspace");
     const { db } = await import("@/lib/db");

@@ -1,3 +1,4 @@
+import { localApi, readApiJson } from "@/lib/request-security";
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { and, eq } from "drizzle-orm";
@@ -13,8 +14,8 @@ const schema = z.object({
   recipe: z.record(z.string(), z.string()).default({}),
 });
 
-export async function POST(request: Request) {
-  const parsed = schema.safeParse(await request.json().catch(() => null));
+export const POST = localApi(async function POST(request: Request) {
+  const parsed = schema.safeParse(await readApiJson(request));
   if (!parsed.success) return NextResponse.json({ error: "音色设计配方不完整" }, { status: 400 });
   const description = normalizeVoiceText(parsed.data.description);
   const existing = await db.select({ id: voiceAssets.id, description: voiceAssets.description })
@@ -37,4 +38,4 @@ export async function POST(request: Request) {
   };
   await db.insert(voiceAssets).values(asset);
   return NextResponse.json(asset, { status: 201 });
-}
+});

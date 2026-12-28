@@ -1,3 +1,4 @@
+import { localApi, readApiJson } from "@/lib/request-security";
 import { and, eq } from "drizzle-orm";
 import { NextResponse } from "next/server";
 import { z } from "zod";
@@ -13,9 +14,9 @@ const patchSchema = z.object({
   description: z.string().optional(),
 });
 
-export async function PATCH(request: Request, { params }: { params: Promise<{ id: string }> }) {
+export const PATCH = localApi(async function PATCH(request: Request, { params }: { params: Promise<{ id: string }> }) {
   const { id } = await params;
-  const parsed = patchSchema.safeParse(await request.json().catch(() => null));
+  const parsed = patchSchema.safeParse(await readApiJson(request));
   if (!parsed.success) return NextResponse.json({ error: "更新参数无效" }, { status: 400 });
   const body = parsed.data;
   const current = (await db.select().from(voiceAssets).where(eq(voiceAssets.id, id)).limit(1))[0];
@@ -38,9 +39,9 @@ export async function PATCH(request: Request, { params }: { params: Promise<{ id
   await db.update(voiceAssets).set(values).where(eq(voiceAssets.id, id));
   if (stalePreviewPath) await deleteDataFile(stalePreviewPath);
   return NextResponse.json({ ok: true });
-}
+});
 
-export async function DELETE(request: Request, { params }: { params: Promise<{ id: string }> }) {
+export const DELETE = localApi(async function DELETE(request: Request, { params }: { params: Promise<{ id: string }> }) {
   const { id } = await params;
   const asset = (await db.select().from(voiceAssets).where(eq(voiceAssets.id, id)).limit(1))[0];
   if (!asset) return NextResponse.json({ error: "音色不存在" }, { status: 404 });
@@ -55,4 +56,4 @@ export async function DELETE(request: Request, { params }: { params: Promise<{ i
   await deleteDataFile(asset.samplePath);
   await deleteDataFile(asset.previewAudioPath);
   return new NextResponse(null, { status: 204 });
-}
+});

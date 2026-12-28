@@ -1,8 +1,9 @@
+import { localApi, readApiJson } from "@/lib/request-security";
 import { NextResponse } from "next/server";
 import { synthesisRequestSchema } from "@/lib/types";
 import { createGeneration, getGeneration, listGenerations, toGenerationDto, updateGeneration } from "@/lib/generation-store";
 import { generateSpeech, MimoApiError, modelForMode } from "@/lib/mimo";
-import { generationQueue } from "@/lib/queue";
+import { generationQueue, QueueTimeoutError, QueueCancelledError } from "@/lib/queue";
 import { pcm16ToWav, saveGeneratedAudio, wavDurationMs } from "@/lib/storage";
 import { resolveCloneVoice } from "@/lib/clone-voice";
 import { getVoice, resolveSynthesisRequest, voiceSnapshot } from "@/lib/voice-store";
@@ -11,11 +12,11 @@ import { purgeExpired } from "@/lib/workspace";
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
-export async function GET(request: Request) {
+export const GET = localApi(async function GET(request: Request) {
   await purgeExpired();
   const params = new URL(request.url).searchParams;
-  const limit = Math.min(Math.max(Number(params.get("limit")) || 50, 1), 100);
-  const offset = Math.max(Number(params.get("offset")) || 0, 0);
+  const limit = Math.min(Math.max(Math.trunc(Number(params.get("limit"))) || 50, 1), 100);
+  const offset = Math.min(Math.max(Math.trunc(Number(params.get("offset"))) || 0, 0), Number.MAX_SAFE_INTEGER);
   const { rows, total } = await listGenerations({
     mode: params.get("mode") || undefined,
     status: params.get("status") || undefined,
@@ -29,10 +30,10 @@ export async function GET(request: Request) {
     offset,
   });
   return NextResponse.json({ items: rows.map(toGenerationDto), total, limit, offset });
-}
+});
 
-export async function POST(request: Request) {
-  const parsed = synthesisRequestSchema.safeParse(await request.json().catch(() => null));
+export const POST = localApi(async function POST(request: Request) {
+  const parsed = synthesisRequestSchema.safeParse(await readApiJson(request));
   if (!parsed.success) return NextResponse.json({ error: parsed.error.issues[0]?.message || "生成参数无效" }, { status: 400 });
   const voice = await getVoice(parsed.data.voiceAssetId);
   if (!voice) return NextResponse.json({ error: "所选音色不存在或已删除" }, { status: 404 });
@@ -55,8 +56,8 @@ export async function POST(request: Request) {
   } catch (error) {
     const message = error instanceof Error ? error.message : "生成失败";
     await updateGeneration(id, { status: "failed", error: message, elapsedMs: Date.now() - startedAt });
-    return NextResponse.json({ error: message, generationId: id }, { status: error instanceof MimoApiError ? error.status : 500 });
+    return NextResponse.json({ error: message, generationId: id }, { status: error instanceof MimoApiError ? error.status : error instanceof QueueTimeoutError ? 503 : error instanceof QueueCancelledError ? 409 : 500 });
   } finally {
     release?.();
   }
-}
+});

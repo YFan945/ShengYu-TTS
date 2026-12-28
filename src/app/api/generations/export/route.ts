@@ -1,3 +1,4 @@
+import { localApi, readApiJson } from "@/lib/request-security";
 import { inArray } from "drizzle-orm";
 import { NextResponse } from "next/server";
 import { zip } from "fflate";
@@ -14,8 +15,8 @@ const exportSchema = z.object({
   ids: z.array(z.string().min(1)).min(1, "请先选择要导出的记录").max(100, "一次最多批量导出 100 条音频"),
 });
 
-export async function POST(request: Request) {
-  const parsed = exportSchema.safeParse(await request.json().catch(() => null));
+export const POST = localApi(async function POST(request: Request) {
+  const parsed = exportSchema.safeParse(await readApiJson(request));
   if (!parsed.success) {
     return NextResponse.json({ error: parsed.error.issues[0]?.message || "导出参数无效" }, { status: 400 });
   }
@@ -25,11 +26,14 @@ export async function POST(request: Request) {
   const entries: Record<string, Uint8Array> = {};
   const usedNames = new Set<string>();
   let index = 0;
+  let totalBytes = 0;
 
   for (const row of rows) {
     if (row.status !== "completed" || !row.audioPath) continue;
     try {
       const bytes = await readDataFile(row.audioPath);
+      totalBytes += bytes.byteLength;
+      if (totalBytes > 160 * 1024 * 1024) return NextResponse.json({ error: "所选音频超过 160 MB，请分批导出" }, { status: 413 });
       const dto = toGenerationDto(row);
       const ext = row.audioPath.endsWith(".mp3") ? "mp3" : "wav";
       const base = buildReadableAudioFilename({
@@ -68,4 +72,4 @@ export async function POST(request: Request) {
       "Cache-Control": "no-store",
     },
   });
-}
+});

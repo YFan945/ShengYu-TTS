@@ -1,3 +1,4 @@
+import { localApi } from "@/lib/request-security";
 import { NextResponse } from "next/server";
 import { and, eq } from "drizzle-orm";
 import { db } from "@/lib/db";
@@ -10,8 +11,9 @@ export const runtime = "nodejs";
 
 const MAX_UPLOAD_BYTES = 12 * 1024 * 1024;
 
-export async function POST(request: Request) {
-  const declaredLength = Number(request.headers.get("content-length") || 0);
+export const POST = localApi(async function POST(request: Request) {
+  const declaredLength = Number(request.headers.get("content-length") || NaN);
+  if (!Number.isSafeInteger(declaredLength) || declaredLength <= 0) return NextResponse.json({ error: "无法确认样本上传大小" }, { status: 411 });
   if (declaredLength > MAX_UPLOAD_BYTES) return NextResponse.json({ error: "样本文件过大，请上传更短的音频" }, { status: 413 });
   const form = await request.formData().catch(() => null);
   if (!form) return NextResponse.json({ error: "请求格式无效，请重新上传" }, { status: 400 });
@@ -22,6 +24,7 @@ export async function POST(request: Request) {
   const consent = form.get("consent") === "true";
   if (!(file instanceof File) || !name) return NextResponse.json({ error: "请选择样本并填写音色名称" }, { status: 400 });
   if (file.size > MAX_UPLOAD_BYTES) return NextResponse.json({ error: "样本文件过大，请上传更短的音频" }, { status: 413 });
+  if (name.length > 80 || description.length > 4000 || previewText.length > 16000) return NextResponse.json({ error: "音色名称、备注或试听文案过长" }, { status: 400 });
   if (!consent) return NextResponse.json({ error: "必须确认已获得声音本人授权" }, { status: 400 });
 
   const bytes = Buffer.from(await file.arrayBuffer());
@@ -73,4 +76,4 @@ export async function POST(request: Request) {
     await deleteDataFile(samplePath);
     return NextResponse.json({ error: error instanceof Error ? error.message : "保存克隆音色失败" }, { status: 500 });
   }
-}
+});

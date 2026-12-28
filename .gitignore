@@ -8,6 +8,7 @@ coverage/
 .env*
 !.env.example
 app-settings.json
+app-settings.json.*.tmp
 data/audio/*
 data/voices/*
 data/*.db*

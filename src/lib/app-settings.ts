@@ -1,8 +1,9 @@
 import "server-only";
 
-import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rename, unlink, writeFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { z } from "zod";
+import { DEFAULT_MIMO_BASE, normalizeMimoBase } from "@/lib/mimo-base";
 
 export const settingsSchema = z.object({
   closeBehavior: z.enum(["ask", "exit", "background"]).default("ask"),
@@ -26,42 +27,55 @@ export async function readAppSettings(): Promise<AppSettings> {
   }
 }
 
+async function atomicWrite(file: string, value: string) {
+  await mkdir(dirname(file), { recursive: true });
+  const temporary = file + "." + crypto.randomUUID() + ".tmp";
+  try {
+    await writeFile(temporary, value, { encoding: "utf8", flag: "wx", mode: 0o600 });
+    await rename(temporary, file);
+  } finally {
+    await unlink(temporary).catch(() => undefined);
+  }
+}
+
 export async function writeAppSettings(settings: AppSettings): Promise<void> {
-  await mkdir(dirname(SETTINGS_FILE), { recursive: true });
-  const temporary = `${SETTINGS_FILE}.tmp`;
-  await writeFile(temporary, `${JSON.stringify(settings, null, 2)}\n`, "utf8");
-  await rename(temporary, SETTINGS_FILE);
+  await atomicWrite(SETTINGS_FILE, JSON.stringify(settings, null, 2) + "\n");
 }
 
 function updateEnvText(source: string, values: Record<string, string>): string {
-  const remaining = new Map(Object.entries(values));
-  const lines = source.split(/\r?\n/).filter((line, index, all) => index < all.length - 1 || line.length > 0).map((line) => {
-    const match = /^([A-Z0-9_]+)=/.exec(line);
-    if (!match || !remaining.has(match[1])) return line;
-    const value = remaining.get(match[1]) || "";
-    remaining.delete(match[1]);
-    return `${match[1]}=${value}`;
+  const lines = source.split(/\r?\n/).filter((line) => {
+    const match = /^\s*(?:export\s+)?([A-Z0-9_]+)\s*=/.exec(line);
+    return !match || !Object.hasOwn(values, match[1]);
   });
-  for (const [key, value] of remaining) lines.push(`${key}=${value}`);
-  return `${lines.join("\r\n")}\r\n`;
+  while (lines.at(-1) === "") lines.pop();
+  for (const [key, value] of Object.entries(values)) lines.push(key + "=" + value);
+  return lines.join("\r\n") + "\r\n";
 }
 
-export async function updateMimoConfiguration(input: { apiKey?: string; clearApiKey?: boolean; apiBase: string }): Promise<void> {
-  let source = "";
-  try { source = await readFile(/*turbopackIgnore: true*/ ENV_FILE, "utf8"); } catch { /* 首次配置时文件尚不存在。 */ }
-  const apiKey = input.clearApiKey ? "" : input.apiKey?.trim();
-  const values: Record<string, string> = { MIMO_API_BASE: input.apiBase };
-  if (apiKey !== undefined) values.MIMO_API_KEY = apiKey;
-  await mkdir(dirname(ENV_FILE), { recursive: true });
-  await writeFile(ENV_FILE, updateEnvText(source, values), "utf8");
-  process.env.MIMO_API_BASE = input.apiBase;
-  if (input.clearApiKey) delete process.env.MIMO_API_KEY;
-  else if (apiKey) process.env.MIMO_API_KEY = apiKey;
+let configurationWrite = Promise.resolve();
+
+export function updateMimoConfiguration(input: { apiKey?: string; clearApiKey?: boolean; apiBase: string }): Promise<void> {
+  const save = configurationWrite.then(async () => {
+    let source = "";
+    try { source = await readFile(/*turbopackIgnore: true*/ ENV_FILE, "utf8"); }
+    catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; }
+
+    const apiKey = input.clearApiKey ? "" : input.apiKey?.trim() || undefined;
+    const values: Record<string, string> = { MIMO_API_BASE: input.apiBase };
+    if (apiKey !== undefined) values.MIMO_API_KEY = apiKey;
+    await atomicWrite(ENV_FILE, updateEnvText(source, values));
+
+    process.env.MIMO_API_BASE = input.apiBase;
+    if (input.clearApiKey) delete process.env.MIMO_API_KEY;
+    else if (apiKey) process.env.MIMO_API_KEY = apiKey;
+  });
+  configurationWrite = save.catch(() => undefined);
+  return save;
 }
 
 export function publicConnectionSettings() {
-  return {
-    apiKeyConfigured: Boolean(process.env.MIMO_API_KEY),
-    apiBase: process.env.MIMO_API_BASE || "https://api.xiaomimimo.com/v1",
-  };
+  let apiBase = DEFAULT_MIMO_BASE;
+  try { apiBase = normalizeMimoBase(process.env.MIMO_API_BASE || DEFAULT_MIMO_BASE); }
+  catch { /* Invalid legacy configuration is replaced only when the user saves. */ }
+  return { apiKeyConfigured: Boolean(process.env.MIMO_API_KEY), apiBase };
 }

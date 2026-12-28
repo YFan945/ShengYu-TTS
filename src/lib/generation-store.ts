@@ -3,6 +3,8 @@ import "server-only";
 import { and, desc, eq, gte, isNotNull, isNull, lte, sql } from "drizzle-orm";
 import { db } from "@/lib/db";
 import { generations } from "@/lib/db/schema";
+import { deleteDataFile } from "@/lib/storage";
+import type { SQL } from "drizzle-orm";
 import { parseGenerationInput } from "@/lib/generation-input";
 import type { GenerationDto, GenerationRequest, OutputFormat, StudioMode } from "@/lib/types";
 
@@ -84,4 +86,19 @@ export async function listGenerations(filters: { mode?: string; status?: string;
     .offset(filters.offset ?? 0);
   const [countRow] = await db.select({ total: sql<number>`count(*)` }).from(generations).where(where);
   return { rows, total: Number(countRow?.total || 0) };
+}
+
+export async function removeGenerationFiles(conditions: SQL) {
+  const removed = db.delete(generations).where(conditions).returning().all();
+  let failures = 0;
+  for (const row of removed) {
+    try {
+      await deleteDataFile(row.audioPath);
+    } catch {
+      // Retain records whose file could not be removed, so cleanup can be retried.
+      await db.insert(generations).values(row).onConflictDoNothing();
+      failures += 1;
+    }
+  }
+  return { count: removed.length - failures, failures };
 }

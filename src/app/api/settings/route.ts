@@ -1,27 +1,33 @@
+import { localApi, readApiJson } from "@/lib/request-security";
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { publicConnectionSettings, readAppSettings, settingsSchema, updateMimoConfiguration, writeAppSettings } from "@/lib/app-settings";
-import { isTrustedSameOriginRequest } from "@/lib/request-security";
+import { normalizeMimoBase } from "@/lib/mimo-base";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
 const updateSchema = settingsSchema.extend({
-  apiKey: z.string().max(1024).refine((value) => !/[\r\n]/.test(value), "API Key 格式无效").optional(),
+  apiKey: z.string().trim().max(1024).refine((value) => !/[^\x21-\x7e]|["'#$\\]/.test(value), "API Key 格式无效").optional(),
   clearApiKey: z.boolean().optional(),
-  apiBase: z.string().trim().url().refine((value) => /^https?:\/\//i.test(value), "仅支持 HTTP 或 HTTPS 地址"),
+  apiBase: z.string().max(2048).transform((value, context) => {
+    try { return normalizeMimoBase(value); }
+    catch {
+      context.addIssue({ code: "custom", message: "MiMo Base URL 必须是无凭据、查询参数或片段的 HTTPS 地址" });
+      return z.NEVER;
+    }
+  }),
 });
 
-export async function GET() {
+export const GET = localApi(async function GET() {
   return NextResponse.json({ settings: await readAppSettings(), connection: publicConnectionSettings() });
-}
+});
 
-export async function PATCH(request: Request) {
-  if (!isTrustedSameOriginRequest(request)) return NextResponse.json({ error: "拒绝非同源请求" }, { status: 403 });
-  const parsed = updateSchema.safeParse(await request.json().catch(() => null));
+export const PATCH = localApi(async function PATCH(request: Request) {
+  const parsed = updateSchema.safeParse(await readApiJson(request));
   if (!parsed.success) return NextResponse.json({ error: parsed.error.issues[0]?.message || "设置内容无效" }, { status: 400 });
   const { apiKey, clearApiKey, apiBase, ...settings } = parsed.data;
-  await writeAppSettings(settings);
   await updateMimoConfiguration({ apiKey, clearApiKey, apiBase });
+  await writeAppSettings(settings);
   return NextResponse.json({ settings, connection: publicConnectionSettings() });
-}
+});

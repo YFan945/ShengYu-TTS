@@ -9,6 +9,7 @@ import java.util.Locale;
 
 /** 将多段 PCM16 WAV 按指定段间静默停顿拼接为单一 24kHz 单声道 WAV。 */
 final class WavMerger {
+    static final int MAX_MERGED_AUDIO_BYTES = 160 * 1024 * 1024;
     static final class SegmentBytes {
         final byte[] wavBytes;
         final int pauseMs;
@@ -63,12 +64,14 @@ final class WavMerger {
             SegmentBytes item = items.get(i);
             short[] mono = parseAndResample(item.wavBytes, targetRate);
             parsed.add(new Parsed(mono, item.pauseMs));
+            if (mono.length > MAX_MERGED_AUDIO_BYTES / 2 - totalSamples) throw new IOException("拼接音频超过大小限制。");
             totalSamples += mono.length;
             if (i < items.size() - 1 && item.pauseMs > 0) {
                 totalSamples += Math.round((targetRate * (long) item.pauseMs) / 1000f);
             }
         }
 
+        if (totalSamples > MAX_MERGED_AUDIO_BYTES / 2) throw new IOException("拼接音频超过大小限制。");
         byte[] pcm = new byte[totalSamples * 2];
         List<Long> startsMs = new ArrayList<>(), endsMs = new ArrayList<>();
         int cursor = 0;
@@ -97,6 +100,7 @@ final class WavMerger {
         while (offset + 8 <= bytes.length) {
             int size = leInt(bytes, offset + 4);
             int body = offset + 8;
+            if (size < 0 || size > bytes.length - body) throw new IOException("WAV 数据块超出文件范围。");
             if (bytes[offset] == 'f' && bytes[offset + 1] == 'm' && bytes[offset + 2] == 't' && bytes[offset + 3] == ' ' && size >= 16 && body + 16 <= bytes.length) {
                 audioFormat = leShort(bytes, body);
                 channels = leShort(bytes, body + 2);
@@ -109,7 +113,7 @@ final class WavMerger {
             }
             offset = body + size + (size & 1);
         }
-        if (audioFormat != 1 || bits != 16 || channels < 1 || sampleRate < 1 || dataOffset < 0) {
+        if (audioFormat != 1 || bits != 16 || channels < 1 || channels > 32 || sampleRate < 8000 || sampleRate > 192000 || dataOffset < 0 || dataSize < channels * 2) {
             throw new IOException("不支持的 WAV 编码格式（需要 PCM 16-bit）。");
         }
         int frameSize = channels * 2;
@@ -125,6 +129,7 @@ final class WavMerger {
         }
         if (sampleRate == targetRate || mono.length == 0) return mono;
         int targetLen = Math.max(1, Math.round((mono.length * (float) targetRate) / sampleRate));
+        if (targetLen > MAX_MERGED_AUDIO_BYTES / 2) throw new IOException("重采样后的音频超过大小限制。");
         short[] resampled = new short[targetLen];
         float ratio = (float) sampleRate / targetRate;
         for (int i = 0; i < targetLen; i++) {

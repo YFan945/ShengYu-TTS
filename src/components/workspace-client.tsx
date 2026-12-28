@@ -70,7 +70,9 @@ export function WorkspaceClient() {
       });
       const body = await response.json();
       setMessage(
-        response.ok
+        response.ok && body.failures > 0
+          ? "已清理 " + body.count + " 项，" + body.failures + " 项未能删除，可重试"
+          : response.ok
           ? `清理完成${typeof body.count === "number" ? `，处理 ${body.count} 项` : ""}`
           : body.error,
       );

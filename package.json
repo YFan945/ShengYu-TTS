@@ -3,9 +3,10 @@
   "version": "0.4.1",
   "private": true,
   "scripts": {
-    "dev": "next dev",
+    "dev": "next dev -H 127.0.0.1",
     "build": "next build",
-    "start": "next start",
+    "postbuild": "node scripts/prune-standalone.mjs",
+    "start": "next start -H 127.0.0.1",
     "lint": "eslint .",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
@@ -27,10 +28,10 @@
     "drizzle-orm": "^0.45.2",
     "fflate": "^0.8.3",
     "lucide-react": "^1.31.0",
-    "next": "^16.3.0",
+    "next": "^16.5.3",
     "react": "^19.2.8",
     "react-dom": "^19.2.8",
-    "zod": "^4.4.3"
+    "zod": "^4.6.6"
   },
   "devDependencies": {
     "@playwright/cli": "^0.1.18",
@@ -39,11 +40,27 @@
     "@types/react": "^19.2.18",
     "@types/react-dom": "^19.2.4",
     "drizzle-kit": "^0.31.10",
-    "electron": "^37.2.6",
+    "electron": "^45.8.2",
     "electron-builder": "^26.0.12",
     "eslint": "^9.39.5",
-    "eslint-config-next": "^16.3.0",
+    "eslint-config-next": "^16.5.3",
     "typescript": "^6.0.3",
-    "vitest": "^4.1.10"
+    "vitest": "^5.1.2"
+  },
+  "overrides": {
+    "@esbuild-kit/core-utils": {
+      "esbuild": "0.25.12"
+    },
+    "@electron/universal": {
+      "minimatch": "11.0.28"
+    },
+    "app-builder-lib": {
+      "minimatch": "11.0.28",
+      "semver": "7.8.6",
+      "tar": "8.2.3"
+    },
+    "node-gyp": {
+      "tar": "8.2.3"
+    }
   }
 }

@@ -1,5 +1,7 @@
 import { pcm16ToWav } from "@/lib/storage";
 
+export const MAX_MERGED_AUDIO_BYTES = 160 * 1024 * 1024;
+
 export type ParsedWav = {
   sampleRate: number;
   samples: Int16Array;
@@ -31,10 +33,11 @@ export function parseWavToMonoPcm16(bytes: Buffer): ParsedWav {
       dataSize = Math.min(chunkSize, bytes.length - bodyStart);
       break;
     }
+    if (bodyStart + chunkSize > bytes.length) throw new Error("WAV 数据块超出文件范围");
     offset = bodyStart + chunkSize + (chunkSize & 1);
   }
 
-  if (audioFormat !== 1 || bitsPerSample !== 16 || channels < 1 || sampleRate < 1 || dataOffset < 0) {
+  if (audioFormat !== 1 || bitsPerSample !== 16 || channels < 1 || channels > 32 || sampleRate < 8000 || sampleRate > 192000 || dataOffset < 0 || dataSize < channels * 2) {
     throw new Error("不支持的 WAV 编码格式（需要 PCM 16-bit）");
   }
 
@@ -54,6 +57,7 @@ export function parseWavToMonoPcm16(bytes: Buffer): ParsedWav {
 function resampleLinear(samples: Int16Array, fromRate: number, toRate: number): Int16Array {
   if (fromRate === toRate || samples.length === 0) return samples;
   const targetLength = Math.max(1, Math.round((samples.length * toRate) / fromRate));
+  if (targetLength * 2 > MAX_MERGED_AUDIO_BYTES) throw new Error("重采样后的音频超过大小限制");
   const output = new Int16Array(targetLength);
   const ratio = fromRate / toRate;
   for (let i = 0; i < targetLength; i += 1) {
@@ -89,6 +93,7 @@ export function mixWavSegments(items: Array<{ bytes: Buffer; pauseMs?: number }>
     }
   }
 
+  if (totalSamples * 2 > MAX_MERGED_AUDIO_BYTES) throw new Error("拼接音频超过 160 MB");
   const pcm = Buffer.alloc(totalSamples * 2);
   const timeline: Array<{ startMs: number; endMs: number }> = [];
   let cursor = 0;

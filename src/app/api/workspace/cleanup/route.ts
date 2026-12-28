@@ -1,24 +1,22 @@
-import { eq, inArray, isNotNull } from "drizzle-orm";
+import { localApi, readApiJson } from "@/lib/request-security";
+import { and, eq, inArray, isNotNull, notInArray } from "drizzle-orm";
 import { NextResponse } from "next/server";
 import { db } from "@/lib/db";
 import { generations, voiceAssets } from "@/lib/db/schema";
 import { cleanupActionSchema } from "@/lib/types";
 import { deleteDataFile } from "@/lib/storage";
+import { removeGenerationFiles } from "@/lib/generation-store";
 import { purgeExpired } from "@/lib/workspace";
 export const runtime = "nodejs";
 
-export async function POST(request: Request) {
-  const parsed = cleanupActionSchema.safeParse(await request.json().catch(() => null));
+export const POST = localApi(async function POST(request: Request) {
+  const parsed = cleanupActionSchema.safeParse(await readApiJson(request));
   if (!parsed.success) return NextResponse.json({ error: "未知清理操作" }, { status: 400 });
   const { action } = parsed.data;
   if (action === "expired") return NextResponse.json({ ok: true, count: await purgeExpired() });
   if (action === "trash") {
-    const rows = await db.select({ id: generations.id, audioPath: generations.audioPath }).from(generations).where(isNotNull(generations.deletedAt));
-    if (rows.length) {
-      await Promise.all(rows.map((r) => deleteDataFile(r.audioPath)));
-      await db.delete(generations).where(inArray(generations.id, rows.map((r) => r.id)));
-    }
-    return NextResponse.json({ ok: true, count: rows.length });
+    const result = await removeGenerationFiles(and(isNotNull(generations.deletedAt), notInArray(generations.status, ["running", "queued"]))!);
+    return NextResponse.json({ ok: result.failures === 0, ...result });
   }
   if (action === "previews") {
     const rows = await db.select({ id: voiceAssets.id, previewAudioPath: voiceAssets.previewAudioPath }).from(voiceAssets).where(isNotNull(voiceAssets.previewAudioPath));
@@ -29,12 +27,8 @@ export async function POST(request: Request) {
     return NextResponse.json({ ok: true, count: rows.length });
   }
   if (action === "failed") {
-    const rows = await db.select({ id: generations.id, audioPath: generations.audioPath }).from(generations).where(eq(generations.status, "failed"));
-    if (rows.length) {
-      await Promise.all(rows.map((r) => deleteDataFile(r.audioPath)));
-      await db.delete(generations).where(inArray(generations.id, rows.map((r) => r.id)));
-    }
-    return NextResponse.json({ ok: true, count: rows.length });
+    const result = await removeGenerationFiles(eq(generations.status, "failed"));
+    return NextResponse.json({ ok: result.failures === 0, ...result });
   }
   return NextResponse.json({ error: "未知清理操作" }, { status: 400 });
-}
+});

@@ -179,7 +179,12 @@ export function HistoryClient() {
       const response = await fetch("/api/generations/bulk", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ids, action }) });
       const body = await response.json().catch(() => ({}));
       if (!response.ok) { setMessage(body.error || "操作失败，请稍后重试。"); return; }
-      setMessage(action === "trash" ? "已移入回收站，7 天后永久删除" : "记录已恢复"); setDetail(null); await load(0);
+      const count = Number(body.count) || 0;
+      const skipped = ids.length - count;
+      const result = action === "trash" ? "已移入回收站 " + count + " 条" : "已恢复 " + count + " 条";
+      setMessage(result + (skipped > 0 ? "，跳过 " + skipped + " 条状态已变化或仍在处理的记录" : ""));
+      setDetail(null);
+      await load(0);
     } catch { setMessage("网络异常，操作未完成。"); }
   }
   async function confirmPurge() {
@@ -189,7 +194,11 @@ export function HistoryClient() {
       const response = await fetch("/api/generations/bulk", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ids, action: "purge" }) });
       const body = await response.json().catch(() => ({}));
       if (!response.ok) { setMessage(body.error || "永久删除失败，请稍后重试。"); return; }
-      setMessage("记录已永久删除"); setDetail(null); await load(0);
+      const count = Number(body.count) || 0;
+      const failures = Number(body.failures) || 0;
+      setMessage("已永久删除 " + count + " 条" + (failures ? "，" + failures + " 条音频未能删除，可重试" : ""));
+      setDetail(null);
+      await load(0);
     } catch { setMessage("网络异常，永久删除失败。"); }
   }
 

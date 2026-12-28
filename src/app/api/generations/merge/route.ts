@@ -1,8 +1,9 @@
+import { localApi, readApiJson } from "@/lib/request-security";
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { createGeneration, getGeneration, toGenerationDto, updateGeneration } from "@/lib/generation-store";
 import { readDataFile, saveGeneratedAudio, wavDurationMs } from "@/lib/storage";
-import { mixWavSegments } from "@/lib/wav-merge";
+import { MAX_MERGED_AUDIO_BYTES, mixWavSegments } from "@/lib/wav-merge";
 import { encodeWavAsMp3 } from "@/lib/mp3-encode";
 import { buildSrt } from "@/lib/subtitles";
 import { buildContentDisposition, sanitizeFilenameSegment } from "@/lib/audio-filename";
@@ -20,8 +21,8 @@ const mergeSchema = z.object({
   })).min(2, "至少需要 2 段已完成的音频才能拼接").max(100, "单次最多拼接 100 段音频"),
 });
 
-export async function POST(request: Request) {
-  const parsed = mergeSchema.safeParse(await request.json().catch(() => null));
+export const POST = localApi(async function POST(request: Request) {
+  const parsed = mergeSchema.safeParse(await readApiJson(request));
   if (!parsed.success) {
     return NextResponse.json({ error: parsed.error.issues[0]?.message || "拼接参数无效" }, { status: 400 });
   }
@@ -31,6 +32,7 @@ export async function POST(request: Request) {
   const items: Array<{ bytes: Buffer; pauseMs: number }> = [];
   const texts: string[] = [];
   const voiceNames = new Set<string>();
+  let totalBytes = 0;
 
   for (let i = 0; i < parsed.data.segments.length; i += 1) {
     const seg = parsed.data.segments[i];
@@ -44,6 +46,8 @@ export async function POST(request: Request) {
     const dto = toGenerationDto(row);
     const bytes = await readDataFile(row.audioPath).catch(() => null);
     if (!bytes) return NextResponse.json({ error: "第 " + (i + 1) + " 段音频文件已缺失，请重新生成该段" }, { status: 400 });
+    totalBytes += bytes.byteLength;
+    if (totalBytes > MAX_MERGED_AUDIO_BYTES) return NextResponse.json({ error: "所选音频超过 160 MB，请分批导出" }, { status: 413 });
     items.push({ bytes, pauseMs: seg.pauseMs });
     texts.push(seg.text ?? dto.input.text);
     if (dto.voiceSnapshot?.name) voiceNames.add(dto.voiceSnapshot.name);
@@ -104,4 +108,4 @@ export async function POST(request: Request) {
   } catch (error) {
     return NextResponse.json({ error: error instanceof Error ? error.message : "音频拼接失败" }, { status: 400 });
   }
-}
+});

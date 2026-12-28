@@ -1,13 +1,14 @@
 import "server-only";
-import { and, eq, inArray, isNotNull, lt, sql } from "drizzle-orm";
+import { and, eq, isNotNull, lt, notInArray, sql } from "drizzle-orm";
 import { mkdir, readdir, stat, writeFile } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import { strFromU8, strToU8, unzip, zip } from "fflate";
 import { db } from "@/lib/db";
 import { consentRecords, generations, projects, voiceAssets } from "@/lib/db/schema";
 import { DATA_ROOT, deleteDataFile, readDataFile, resolveDataPath } from "@/lib/storage";
+import { removeGenerationFiles } from "@/lib/generation-store";
 import { parseGenerationInput } from "@/lib/generation-input";
-import { relinkBackupSegments, isSafeBackupPath } from "@/lib/workspace-rules";
+import { isBackupEntry, relinkBackupSegments, isSafeBackupPath, MAX_BACKUP_BYTES, MAX_BACKUP_FILES, MAX_BACKUP_MEDIA_BYTES, MAX_BACKUP_MANIFEST_BYTES } from "@/lib/workspace-rules";
 
 type BackupManifest = { version: 1; createdAt: number; tables: { projects: Array<typeof projects.$inferSelect>; voices: Array<typeof voiceAssets.$inferSelect>; generations: Array<typeof generations.$inferSelect>; consents: Array<typeof consentRecords.$inferSelect> }; files: string[] };
 
@@ -52,11 +53,10 @@ export async function workspaceStats() {
 }
 
 export async function purgeExpired() {
-  const rows = await db.select({ id: generations.id, audioPath: generations.audioPath }).from(generations).where(and(isNotNull(generations.purgeAt), lt(generations.purgeAt, Date.now())));
-  if (!rows.length) return 0;
-  await Promise.all(rows.map((row) => deleteDataFile(row.audioPath)));
-  await db.delete(generations).where(inArray(generations.id, rows.map((row) => row.id)));
-  return rows.length;
+  const result = await removeGenerationFiles(and(
+    isNotNull(generations.deletedAt), lt(generations.purgeAt, Date.now()), notInArray(generations.status, ["running", "queued"]),
+  )!);
+  return result.count;
 }
 
 export async function createBackup(): Promise<Uint8Array> {
@@ -64,7 +64,17 @@ export async function createBackup(): Promise<Uint8Array> {
   const files = [...new Set([...voices.flatMap((v) => [v.samplePath, v.previewAudioPath]), ...generationRows.map((g) => g.audioPath)].filter(Boolean) as string[])];
   const manifest: BackupManifest = { version: 1, createdAt: Date.now(), tables: { projects: projectRows, voices, generations: generationRows, consents }, files };
   const entries: Record<string, Uint8Array> = { "manifest.json": strToU8(JSON.stringify(manifest)) };
-  for (const path of files) { try { entries[`files/${path}`] = await readDataFile(path); } catch { /* missing media is noted by absence */ } }
+  let totalBytes = entries["manifest.json"].byteLength;
+  if (totalBytes > MAX_BACKUP_MANIFEST_BYTES || files.length >= MAX_BACKUP_FILES) throw new Error("工作区记录超过单次备份限制");
+  for (const path of files) {
+    const bytes = await readDataFile(path).catch(() => null);
+    if (!bytes) continue;
+    totalBytes += bytes.byteLength;
+    if (totalBytes > MAX_BACKUP_BYTES || bytes.byteLength > MAX_BACKUP_MEDIA_BYTES) {
+      throw new Error("工作区媒体超过单次备份限制，请清理旧文件后重试");
+    }
+    entries["files/" + path] = bytes;
+  }
   // 异步压缩，避免大备份冻结事件循环（阻塞期间所有合成流都会停摆）。
   const result = await new Promise<Uint8Array>((resolve, reject) => {
     zip(entries, { level: 6 }, (error, data) => (error ? reject(new Error("备份压缩失败")) : resolve(data)));
@@ -74,18 +84,39 @@ export async function createBackup(): Promise<Uint8Array> {
 }
 
 export async function restoreBackup(bytes: Uint8Array) {
-  if (bytes.byteLength > 500 * 1024 * 1024) throw new Error("备份文件不能超过 500 MB");
+  if (bytes.byteLength > MAX_BACKUP_BYTES) throw new Error("备份文件不能超过 256 MB");
+  if (bytes.byteLength < 22) throw new Error("备份 ZIP 无法解压");
   let entries: Record<string, Uint8Array>;
   try {
-    entries = await new Promise<Record<string, Uint8Array>>((resolve, reject) => {
-      unzip(bytes, {}, (error, data) => (error ? reject(error) : resolve(data)));
+    // Validate the central directory before allocating any decompressed entries.
+    const seen = new Set<string>();
+    let totalBytes = 0;
+    await new Promise<void>((resolve, reject) => {
+      unzip(bytes, { filter: (file) => {
+        const name = file.name;
+        const path = name.endsWith("/") ? name.slice(0, -1) : name;
+        if (!isSafeBackupPath(path) || seen.has(name) || seen.size >= MAX_BACKUP_FILES) throw new Error("备份条目无效或过多");
+        seen.add(name);
+        if (name.endsWith("/") && file.originalSize === 0 && file.size === 0) return false;
+        if (!isBackupEntry(name) || ![0, 8].includes(file.compression) ||
+            (file.compression === 0 && file.size !== file.originalSize)) throw new Error("备份包含不支持的条目");
+        const entryLimit = name === "manifest.json" ? MAX_BACKUP_MANIFEST_BYTES : MAX_BACKUP_MEDIA_BYTES;
+        totalBytes += file.originalSize;
+        if (file.originalSize > entryLimit || totalBytes > MAX_BACKUP_BYTES) throw new Error("备份解压大小超过限制");
+        return false;
+      } }, (error) => error ? reject(error) : resolve());
     });
-  } catch { throw new Error("备份 ZIP 无法解压"); }
-  if (Object.keys(entries).some((path) => !isSafeBackupPath(path))) throw new Error("备份中包含不安全路径");
+    entries = await new Promise<Record<string, Uint8Array>>((resolve, reject) => {
+      unzip(bytes, { filter: (file) => !file.name.endsWith("/") }, (error, data) => error ? reject(error) : resolve(data));
+    });
+  } catch (error) {
+    throw new Error(error instanceof Error ? "无法恢复备份：" + error.message : "备份 ZIP 无法解压");
+  }
   const raw = entries["manifest.json"]; if (!raw) throw new Error("备份缺少 manifest.json");
   const parsedManifest = JSON.parse(strFromU8(raw)) as Partial<BackupManifest & AndroidBackupManifest>;
+  if (!parsedManifest || typeof parsedManifest !== "object") throw new Error("备份清单格式无效");
   const isWebManifest = parsedManifest.version === 1 && Boolean(parsedManifest.tables);
-  const isAndroidManifest = typeof parsedManifest.schemaVersion === "number" && parsedManifest.schemaVersion >= 2 && (Array.isArray(parsedManifest.projects) || Array.isArray(parsedManifest.voices) || Array.isArray(parsedManifest.generations));
+  const isAndroidManifest = typeof parsedManifest.schemaVersion === "number" && parsedManifest.schemaVersion === 2 && (Array.isArray(parsedManifest.projects) || Array.isArray(parsedManifest.voices) || Array.isArray(parsedManifest.generations));
   if (!isWebManifest && !isAndroidManifest) throw new Error("不支持的备份版本");
 
   const restoredAudio = new Map<string, string>();

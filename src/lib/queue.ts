@@ -16,11 +16,12 @@ export class Semaphore {
   private active = 0;
   private readonly waiting: Array<{ resume: () => void; reject: (error: Error) => void }> = [];
 
-  constructor(private readonly limit: number) {}
+  constructor(private readonly limit: number, private readonly maxWaiting = 16) {}
 
   async acquire(timeoutMs = 120_000, signal?: AbortSignal): Promise<() => void> {
     if (signal?.aborted) throw new QueueCancelledError();
     if (this.active >= this.limit) {
+      if (this.waiting.length >= this.maxWaiting) throw new QueueTimeoutError();
       await new Promise<void>((resolve, reject) => {
         const cleanup = () => {
           clearTimeout(timer);
@@ -46,16 +47,23 @@ export class Semaphore {
         signal?.addEventListener("abort", onAbort, { once: true });
         this.waiting.push(entry);
       });
+    } else {
+      this.active += 1;
     }
-    this.active += 1;
     let released = false;
-    return () => {
+    const release = () => {
       // 幂等释放，避免 disconnect 与 finally 重复调用导致并发计数下溢。
       if (released) return;
       released = true;
-      this.active = Math.max(0, this.active - 1);
-      this.waiting.shift()?.resume();
+      const next = this.waiting.shift();
+      if (next) next.resume();
+      else this.active -= 1;
     };
+    if (signal?.aborted) {
+      release();
+      throw new QueueCancelledError();
+    }
+    return release;
   }
 }
 

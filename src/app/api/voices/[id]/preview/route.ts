@@ -1,3 +1,4 @@
+import { localApi } from "@/lib/request-security";
 import { eq } from "drizzle-orm";
 import { NextResponse } from "next/server";
 import { db } from "@/lib/db";
@@ -11,7 +12,7 @@ import { dataFileExists } from "@/lib/storage";
 
 export const runtime = "nodejs";
 
-export async function POST(request: Request, { params }: { params: Promise<{ id: string }> }) {
+export const POST = localApi(async function POST(request: Request, { params }: { params: Promise<{ id: string }> }) {
   const { id } = await params; const voice = await getVoice(id);
   if (!voice) return NextResponse.json({ error: "音色不存在" }, { status: 404 });
   if (voice.previewAudioPath) {
@@ -30,4 +31,4 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
     return NextResponse.json({ audioUrl: `/api/voices/${id}/preview/audio`, cached: false });
   } catch (error) { return NextResponse.json({ error: error instanceof Error ? error.message : "生成试听失败" }, { status: 500 }); }
   finally { release(); }
-}
+});
