@@ -57,6 +57,7 @@ type MobileDrawer = "none" | "config" | "versions";
 type SaveFeedback = { tone: "success" | "warning"; text: string };
 
 const RECENT_VOICES_KEY = "shengyu-recent-voices";
+const PROJECT_SCRIPT_MODE_KEY = "shengyu-project-script-mode";
 const DEFAULT_DIRECTION = "温暖、松弛，像在傍晚的电台里与一位老朋友说话；语速稍慢，句尾自然收住。";
 
 const panels: Array<{ id: Panel; label: string; hint: string; icon: typeof Mic2 }> = [
@@ -90,6 +91,24 @@ function kindLabel(voice: VoiceAssetDto) {
 
 function voiceToneClass(voice: VoiceAssetDto) {
   return `tone-${voice.kind === "clone" ? "clone" : voice.origin}`;
+}
+
+function readProjectScriptMode(projectId: string): ScriptMode | null {
+  try {
+    const raw = JSON.parse(localStorage.getItem(PROJECT_SCRIPT_MODE_KEY) || "{}");
+    const val = raw && typeof raw === "object" ? raw[projectId] : null;
+    return val === "single" || val === "segments" ? val : null;
+  } catch {
+    return null;
+  }
+}
+
+function writeProjectScriptMode(projectId: string, mode: ScriptMode) {
+  try {
+    const raw = JSON.parse(localStorage.getItem(PROJECT_SCRIPT_MODE_KEY) || "{}");
+    const map = raw && typeof raw === "object" ? { ...raw, [projectId]: mode } : { [projectId]: mode };
+    localStorage.setItem(PROJECT_SCRIPT_MODE_KEY, JSON.stringify(map));
+  } catch { /* ignore */ }
 }
 
 function readRecentVoices(): string[] {
@@ -291,7 +310,8 @@ export function StudioClient() {
     setSegments(nextSegments);
     setSegmentFailures({});
     setBatchProgress("");
-    setScriptMode(nextSegments.length ? "segments" : "single");
+    const rememberedMode = readProjectScriptMode(nextProject.id);
+    setScriptMode(rememberedMode ?? (nextSegments.length ? "segments" : "single"));
     setVoiceId(targetVoiceId);
     lastSavedDigest.current = JSON.stringify({
       id: nextProject.id,
@@ -422,7 +442,7 @@ export function StudioClient() {
     if (!target || target.id === project?.id) return;
     void changeProject(() => {
       applyProject(target, voices, false);
-      setMessage("已切换到项目“" + target.title + "”。");
+      setMessage("");
     });
   }
 
@@ -920,7 +940,7 @@ export function StudioClient() {
     </div>
   );
 
-  // Right Column Panel: Soundstage WaveRibbon Hero + Project Versions + A/B Compare
+  // Right Column Panel: Always-visible Project Versions + A/B Compare
   const waveActive = busy || instantActive || anySegmentBusy || dock.playing;
   const waveStatusLabel = busy || anySegmentBusy
     ? "声音正在抵达"
@@ -929,16 +949,6 @@ export function StudioClient() {
       : "试听声场";
   const rightVersionsPanel = (
     <div className="side-pane-inner">
-      <div className="result-hero">
-        <span className="live-label">
-          {waveActive && <i />}
-          {waveStatusLabel}
-        </span>
-        <WaveRibbon active={waveActive} />
-        <p>
-          当前项目：{project?.title || "未命名作品"} · {scriptMode === "segments" ? `${segments.length} 段脚本` : `${selectedVoice?.name || "未选音色"} · ${format.toUpperCase()}`}
-        </p>
-      </div>
       <div className="side-pane-head">
         <strong>项目版本 <em>{results.length}</em></strong>
         <button
@@ -1108,47 +1118,62 @@ export function StudioClient() {
         </div>
         {panel === "synthesis" && (
           <div className="synthesis-project-bar">
-            {projects.length > 0 && (
-              <div className="project-controls">
-                <select
-                  aria-label="切换项目"
-                  className="project-switcher"
-                  value={project?.id || ""}
-                  disabled={changingProject || busy || anySegmentBusy}
-                  onChange={(e) => switchProject(e.target.value)}
-                >
-                  {projects.map((item) => <option key={item.id} value={item.id}>{item.title}</option>)}
-                </select>
-                <button
-                  type="button"
-                  className="project-icon-btn"
-                  disabled={changingProject || busy || anySegmentBusy}
-                  onClick={() => void changeProject(createProject)}
-                  title="新建项目"
-                  aria-label="新建项目"
-                >
-                  <FolderPlus size={14} /><span>新建</span>
-                </button>
-                <button
-                  type="button"
-                  className="project-icon-btn danger"
-                  disabled={projects.length <= 1 || changingProject || busy || anySegmentBusy}
-                  onClick={() => setDeletingProject(true)}
-                  title={projects.length <= 1 ? "至少保留一个项目" : "删除当前项目"}
-                  aria-label="删除当前项目"
-                >
-                  <Trash2 size={14} />
-                </button>
+            <div className="synthesis-project-left">
+              {projects.length > 0 && (
+                <div className="project-controls">
+                  <select
+                    aria-label="切换项目"
+                    className="project-switcher"
+                    value={project?.id || ""}
+                    disabled={changingProject || busy || anySegmentBusy}
+                    onChange={(e) => switchProject(e.target.value)}
+                  >
+                    {projects.map((item) => <option key={item.id} value={item.id}>{item.title}</option>)}
+                  </select>
+                  <button
+                    type="button"
+                    className="project-icon-btn"
+                    disabled={changingProject || busy || anySegmentBusy}
+                    onClick={() => void changeProject(createProject)}
+                    title="新建项目"
+                    aria-label="新建项目"
+                  >
+                    <FolderPlus size={14} /><span>新建</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="project-icon-btn danger"
+                    disabled={projects.length <= 1 || changingProject || busy || anySegmentBusy}
+                    onClick={() => setDeletingProject(true)}
+                    title={projects.length <= 1 ? "至少保留一个项目" : "删除当前项目"}
+                    aria-label="删除当前项目"
+                  >
+                    <Trash2 size={14} />
+                  </button>
+                </div>
+              )}
+              <input
+                className="project-title"
+                disabled={changingProject}
+                aria-label="项目名称"
+                value={project?.title ?? "正在建立项目"}
+                maxLength={120}
+                onChange={(e) => project && setProject({ ...project, title: e.target.value })}
+              />
+            </div>
+
+            <div className="result-hero horizontal">
+              <div className="result-hero-meta">
+                <span className="live-label">
+                  {waveActive && <i />}
+                  {waveStatusLabel}
+                </span>
+                <p>
+                  {scriptMode === "segments" ? `${segments.length} 段脚本` : `${selectedVoice?.name || "未选音色"} · ${format.toUpperCase()}`}
+                </p>
               </div>
-            )}
-            <input
-              className="project-title"
-              disabled={changingProject}
-              aria-label="项目名称"
-              value={project?.title ?? "正在建立项目"}
-              maxLength={120}
-              onChange={(e) => project && setProject({ ...project, title: e.target.value })}
-            />
+              <WaveRibbon active={waveActive} />
+            </div>
           </div>
         )}
       </div>
@@ -1163,10 +1188,18 @@ export function StudioClient() {
           <section className="studio-canvas">
             <div className="canvas-subhead">
               <div className="segmented compact-seg" role="group" aria-label="脚本模式">
-                <button type="button" className={scriptMode === "single" ? "active" : ""} onClick={() => setScriptMode("single")}>
+                <button
+                  type="button"
+                  className={scriptMode === "single" ? "active" : ""}
+                  onClick={() => { setScriptMode("single"); if (project) writeProjectScriptMode(project.id, "single"); }}
+                >
                   单段文本
                 </button>
-                <button type="button" className={scriptMode === "segments" ? "active" : ""} onClick={() => setScriptMode("segments")}>
+                <button
+                  type="button"
+                  className={scriptMode === "segments" ? "active" : ""}
+                  onClick={() => { setScriptMode("segments"); if (project) writeProjectScriptMode(project.id, "segments"); }}
+                >
                   <Layers size={13} />多段 / 多角色脚本{segments.length ? ` (${segments.length})` : ""}
                 </button>
               </div>

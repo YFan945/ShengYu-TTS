@@ -563,7 +563,12 @@ public class MainActivity extends Activity {
         });
         projectNewButton.setOnClickListener(view->createNewProject());
         projectDeleteButton.setOnClickListener(view->confirmDeleteCurrentProject());
-        scriptModeGroup.setOnCheckedChangeListener((group,checkedId)->updateScriptModeVisibility());
+        scriptModeGroup.setOnCheckedChangeListener((group,checkedId)->{
+            if(!applyingProject && currentProject!=null && !currentProject.id.isEmpty()){
+                getPreferencesStore().edit().putString("project_script_mode_"+currentProject.id, checkedId==R.id.script_mode_segments?"segments":"single").apply();
+            }
+            updateScriptModeVisibility();
+        });
         segmentsPauseSpinner.setAdapter(new ArrayAdapter<>(this,android.R.layout.simple_spinner_dropdown_item,new String[]{"段间停顿：无停顿","段间停顿：200 ms","段间停顿：300 ms","段间停顿：500 ms","段间停顿：800 ms","段间停顿：1200 ms"}));
         segmentsPauseSpinner.setSelection(2);
         segmentsPauseSpinner.setOnItemSelectedListener(new android.widget.AdapterView.OnItemSelectedListener(){
@@ -842,8 +847,12 @@ public class MainActivity extends Activity {
         else if ("clone".equals(currentProject.defaultMode)) modeGroup.check(R.id.mode_clone);
         else modeGroup.check(R.id.mode_preset);
         if (!currentProject.voiceId.isEmpty()) refreshStudioVoices(currentProject.voiceId);
+        String rememberedMode = getPreferencesStore().getString("project_script_mode_" + currentProject.id, "");
+        int targetModeId = "segments".equals(rememberedMode) ? R.id.script_mode_segments
+            : "single".equals(rememberedMode) ? R.id.script_mode_single
+            : (scriptSegments.isEmpty() ? R.id.script_mode_single : R.id.script_mode_segments);
+        scriptModeGroup.check(targetModeId);
         applyingProject = false;
-        scriptModeGroup.check(scriptSegments.isEmpty() ? R.id.script_mode_single : R.id.script_mode_segments);
         updateScriptModeVisibility();
         renderScriptSegments();
         loadRecentVersions();
@@ -853,7 +862,7 @@ public class MainActivity extends Activity {
         if (pendingProjectSave != null) { handler.removeCallbacks(pendingProjectSave); pendingProjectSave.run(); }
         currentProject = target;
         applyCurrentProjectToViews();
-        setStatus("已切换到项目“" + target.title + "”。", false);
+        setStatus("", false);
     }
 
     private void createNewProject() {
