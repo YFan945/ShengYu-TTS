@@ -11,11 +11,10 @@
     "test": "vitest run",
     "test:watch": "vitest",
     "db:generate": "drizzle-kit generate",
-    "web:dist": "node scripts/package-web.mjs",
     "desktop:prepare": "npm ci --prefix desktop --omit=dev && node desktop/prepare.mjs",
     "desktop:dev": "npm run build && npm run desktop:prepare && electron desktop/main.cjs",
     "desktop:pack": "npm run build && npm run desktop:prepare && electron-builder --config electron-builder.yml --publish never --win --dir",
-    "desktop:dist": "npm run build && npm run desktop:prepare && electron-builder --config electron-builder.yml --publish never --win nsis portable",
+    "desktop:dist": "npm run build && npm run desktop:prepare && electron-builder --config electron-builder.yml --publish never --win nsis",
     "mobile:android:setup": "powershell -ExecutionPolicy Bypass -File mobile/android/setup-sdk.ps1 -AcceptLicenses",
     "mobile:android:build": "powershell -ExecutionPolicy Bypass -File mobile/android/build-apk.ps1",
     "mobile:android:parity": "powershell -ExecutionPolicy Bypass -File mobile/android/parity-check.ps1"

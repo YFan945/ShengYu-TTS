@@ -25,8 +25,6 @@ win:
   target:
     - target: nsis
       arch: [x64]
-    - target: portable
-      arch: [x64]
 nsis:
   artifactName: ShengYu-Setup-${version}.${ext}
   oneClick: false
@@ -36,5 +34,3 @@ nsis:
   createStartMenuShortcut: true
   shortcutName: ShengYu Voice Studio
   deleteAppDataOnUninstall: false
-portable:
-  artifactName: ShengYu-Portable-${version}.${ext}

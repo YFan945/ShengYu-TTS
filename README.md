@@ -64,10 +64,7 @@ npm.cmd run dev
 
 ## Windows 桌面应用
 
-已提供两种 Windows x64 版本：
-
-- `ShengYu-Setup-0.4.1.exe`：安装时可分别选择应用核心代码目录和完整应用数据目录，并可勾选是否添加桌面快捷方式。
-- `ShengYu-Portable-0.4.1.exe`：无需安装，双击即可运行；所有系统层文件名和临时解压路径均使用英文名称。
+Windows x64 提供安装版。安装时可分别选择应用核心代码目录和完整应用数据目录，并可勾选是否添加桌面快捷方式。
 
 桌面应用会在本机启动内置服务，不依赖浏览器，也不要求电脑另外安装 Node.js。安装版会将所选数据位置写入应用安装目录中的 `data-location.txt`，并在启动早期设置 Electron `userData`。数据库、媒体、API 配置、缓存和日志因此都会进入该目录。默认位置为：
 
@@ -95,15 +92,17 @@ npm.cmd run desktop:dist
 
 产物保存在 `dist-desktop`。打包配置直接复用项目已安装的 Electron 运行时，避免 Windows 在中文路径或安全软件扫描期间锁定下载临时目录。
 
-桌面包会把 Next.js standalone 依赖放在 `resources/server/server_modules`，并由内置 Node.js 通过 `NODE_PATH` 加载。打包后必须使用安装版或便携版做隔离启动测试，不能只依赖项目目录中的 `node_modules`。
+桌面包会把 Next.js standalone 依赖放在 `resources/server/server_modules`，并由内置 Node.js 通过 `NODE_PATH` 加载。打包后必须使用安装版做隔离启动测试，不能只依赖项目目录中的 `node_modules`。
 
 ### Windows 自动更新
 
 从 v0.4.0 开始，安装版会在启动约 15 秒后检查 [GitHub Releases](https://github.com/YFan945/ShengYu-TTS/releases)，运行期间每 6 小时复查。发现较新的正式版时在后台下载并校验安装包，下载完成后可选择重启安装或稍后处理。也可以从「帮助 → 检查更新」或系统托盘手动检查。更新继续使用原安装目录和应用数据目录。
 
-已安装 v0.3.0 或更早版本的用户需先运行一次最新版安装包完成覆盖升级。便携版继续从 Releases 手动下载。
+已安装 v0.3.0 或更早版本的用户需先运行一次最新版安装包完成覆盖升级。
 
 发布 Windows 新版时，更新 `desktop/package.json` 与对应锁文件的版本，运行 `npm.cmd run desktop:dist`，将同一次构建产生的安装包、`latest.yml` 和 `*.exe.blockmap` 附到同版本的公开正式 Release。Git 标签使用 `v<版本号>`，例如 `v0.4.0`。构建命令仅生成本地产物。发布前保持 GitHub 发行附件和版本清单一致。
+
+后续 GitHub Releases 提供 Windows 安装包及自动更新附件和 Android APK。Web 版可从仓库源码部署。
 
 ## Android 手机应用
 
@@ -192,6 +191,6 @@ npm.cmd run build
 - **429**：请求频率过高或套餐额度耗尽；平台会自动重试三次。
 - **克隆样本无法上传**：仅接受能实际解码的 MP3/WAV，处理后的 Base64 必须小于 10 MB。
 - **音色设计不是实时返回**：MiMo 当前的 VoiceDesign 流式接口是兼容模式，因此平台使用完整生成后播放。
-- **桌面应用提示启动超时**：请确认使用最新重新打包的安装版或便携版；旧版本缺少 standalone 运行依赖。详细原因可查看 `%APPDATA%\ShengYuVoiceStudio\desktop-server.log`。
+- **桌面应用提示启动超时**：请确认使用最新重新打包的安装版；旧版本缺少 standalone 运行依赖。详细原因可查看 `%APPDATA%\ShengYuVoiceStudio\desktop-server.log`。
 
 API 说明以 [Xiaomi MiMo 官方 TTS 文档](https://mimo.mi.com/docs/zh-CN/usage-guide/speech-synthesis)为准。
