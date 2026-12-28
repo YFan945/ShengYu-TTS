@@ -334,10 +334,17 @@ async function createWindow() {
       sandbox: true,
     },
   });
-  ipcMain.on("audio-complete", (event, title, body) => {
+  ipcMain.on("audio-complete", (event, title, body, options) => {
     if (!mainWindow || event.sender !== mainWindow.webContents || event.senderFrame !== mainWindow.webContents.mainFrame) return;
-    if (!event.senderFrame.url.startsWith(url + "/") || mainWindow.isFocused()) return;
+    if (!event.senderFrame.url.startsWith(url + "/")) return;
     if (typeof title !== "string" || typeof body !== "string") return;
+    const force = Boolean(options && typeof options === "object" && options.force);
+    const mode = readDesktopSettings().notificationMode || "background";
+    if (!force) {
+      if (mode === "never") return;
+      const inForeground = mainWindow.isVisible() && !mainWindow.isMinimized() && mainWindow.isFocused();
+      if (mode === "background" && inForeground) return;
+    }
     showAudioNotification(title.slice(0, 60), body.slice(0, 180));
   });
   const keepLocal = (event, target) => {

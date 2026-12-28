@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import {
   Activity,
   AudioLines,
+  Bell,
   Check,
   KeyRound,
   Keyboard,
@@ -16,6 +17,7 @@ import {
   Type,
   X,
 } from "lucide-react";
+import { useAudioCompletion, type NotificationMode } from "@/components/audio-completion-provider";
 import { MimoConsoleLink } from "@/components/mimo-console-link";
 
 type CloseBehavior = "ask" | "exit" | "background";
@@ -27,6 +29,7 @@ type PlaybackSpeed = "0.75" | "1" | "1.25" | "1.5" | "2";
 
 type Settings = {
   closeBehavior: CloseBehavior;
+  notificationMode: NotificationMode;
   fontSize: FontSize;
   theme: Theme;
   appearance: Appearance;
@@ -40,6 +43,7 @@ type HealthResult = { configured: boolean; reachable: boolean; models: string[];
 
 const defaults: Settings = {
   closeBehavior: "ask",
+  notificationMode: "background",
   fontSize: "standard",
   theme: "iris",
   appearance: "auto",
@@ -48,6 +52,12 @@ const defaults: Settings = {
   autoPlayOnGenerate: true,
   defaultPlaybackSpeed: "1",
 };
+
+const notificationOptions: Array<{ value: NotificationMode; title: string; note: string }> = [
+  { value: "background", title: "仅在后台运行时", note: "窗口最小化、隐藏到托盘或切换到其他应用时弹出系统完成通知" },
+  { value: "always", title: "所有时候", note: "无论前台还是后台，每次音频生成完成均弹出系统通知与完成卡片" },
+  { value: "never", title: "不通知", note: "关闭所有音频生成完成通知" },
+];
 
 const closeOptions: Array<{ value: CloseBehavior; title: string; note: string }> = [
   { value: "ask", title: "每次询问", note: "关闭窗口时再选择完全退出或后台运行" },
@@ -94,6 +104,7 @@ function SettingsSkeleton() {
 }
 
 export function SettingsClient() {
+  const notifyAudioComplete = useAudioCompletion();
   const [settings, setSettings] = useState<Settings>(defaults);
   const [apiKeyConfigured, setApiKeyConfigured] = useState(false);
   const [apiKey, setApiKey] = useState("");
@@ -168,6 +179,9 @@ export function SettingsClient() {
   }, [flashSaved]);
 
   function updateSetting(next: Partial<Settings>) {
+    if (next.notificationMode && next.notificationMode !== "never" && typeof window !== "undefined" && "Notification" in window && Notification.permission === "default") {
+      void Notification.requestPermission().catch(() => undefined);
+    }
     setSettings((current) => {
       const value = { ...current, ...next };
       broadcast(value);
@@ -458,6 +472,48 @@ export function SettingsClient() {
                       {testing ? "正在测试…" : "测试当前连接"}
                     </button>
                   </div>
+                </div>
+              </section>
+
+              {/* Task Completion Notifications */}
+              <section className="settings-group-card">
+                <header className="settings-group-head">
+                  <div>
+                    <h2><Bell size={15} /> 任务完成通知</h2>
+                    <p>每次音频合成、试听或拼接完成后，像任务完成通知一样提醒你。</p>
+                  </div>
+                  <button
+                    type="button"
+                    className="mini-btn"
+                    onClick={() => {
+                      if (typeof window !== "undefined" && "Notification" in window && Notification.permission === "default") {
+                        void Notification.requestPermission().finally(() => {
+                          notifyAudioComplete("音频生成完成", "这是一条测试通知，点击系统通知可快速回到声屿。", { force: true });
+                        });
+                      } else {
+                        notifyAudioComplete("音频生成完成", "这是一条测试通知，点击系统通知可快速回到声屿。", { force: true });
+                      }
+                    }}
+                  >
+                    <Bell size={12} />发送测试通知
+                  </button>
+                </header>
+                <div className="setting-radio-list">
+                  {notificationOptions.map((option) => {
+                    const active = settings.notificationMode === option.value;
+                    return (
+                      <button
+                        type="button"
+                        key={option.value}
+                        className={active ? "setting-radio active" : "setting-radio"}
+                        aria-pressed={active}
+                        onClick={() => updateSetting({ notificationMode: option.value })}
+                      >
+                        <span><strong>{option.title}</strong><small>{option.note}</small></span>
+                        <i>{active ? <Check size={13} /> : null}</i>
+                      </button>
+                    );
+                  })}
                 </div>
               </section>
 

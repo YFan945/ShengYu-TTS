@@ -1,5 +1,5 @@
 const { contextBridge, ipcRenderer } = require("electron");
 
 contextBridge.exposeInMainWorld("shengyuDesktop", {
-  notifyAudioComplete: (title, body) => ipcRenderer.send("audio-complete", title, body),
+  notifyAudioComplete: (title, body, options) => ipcRenderer.send("audio-complete", title, body, options),
 });

@@ -7,6 +7,7 @@ import { DEFAULT_MIMO_BASE, normalizeMimoBase } from "@/lib/mimo-base";
 
 export const settingsSchema = z.object({
   closeBehavior: z.enum(["ask", "exit", "background"]).default("ask"),
+  notificationMode: z.enum(["background", "never", "always"]).default("background"),
   fontSize: z.enum(["small", "standard", "large", "extra-large"]).default("standard"),
   theme: z.enum(["iris", "ocean", "forest", "amber"]).default("iris"),
   appearance: z.enum(["auto", "light", "dark"]).default("auto"),
@@ -19,6 +20,7 @@ export const settingsSchema = z.object({
 export type AppSettings = z.infer<typeof settingsSchema>;
 export const DEFAULT_SETTINGS: AppSettings = {
   closeBehavior: "ask",
+  notificationMode: "background",
   fontSize: "standard",
   theme: "iris",
   appearance: "auto",
