@@ -246,7 +246,7 @@ export function SettingsClient() {
       <header className="page-topbar">
         <div className="page-topbar-title">
           <h1>设置</h1>
-          <p>所有修改即时生效并自动保存在本机（不同步至云端）</p>
+          <p>外观、创作偏好与服务连接</p>
         </div>
         <div className="settings-topbar-right">
           {statusText && (
@@ -414,7 +414,7 @@ export function SettingsClient() {
                 <header className="settings-group-head">
                   <div>
                     <h2><KeyRound size={15} /> 模型服务连接</h2>
-                    <p>输入完成失焦或按回车后自动保存；已有 Key 不会明文回显。</p>
+                    <p>输入完成后自动保存。</p>
                   </div>
                   <div className={apiKeyConfigured ? "connection-state connected" : "connection-state"}>
                     <i />{apiKeyConfigured ? "API Key 已配置" : "尚未配置 Key"}

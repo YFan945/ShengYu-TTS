@@ -168,7 +168,7 @@ if (Test-Path -LiteralPath (Join-Path $root 'scripts\release.ps1')) {
 }
 Invoke-Native 'git commit 失败' { git commit -m "chore(release): v$Version" }
 Invoke-Native "创建标签 $tag 失败" { git tag -a $tag -m "ShengYu Voice Studio $tag" }
-Invoke-Native '推送代码与标签到 GitHub 失败' { git push origin main --follow-tags }
+Invoke-Native '推送代码与标签到 GitHub 失败' { git -c http.version=HTTP/1.1 push origin main --follow-tags }
 
 # 6. Create GitHub Release with assets
 Step "创建并发布 GitHub Release $tag"

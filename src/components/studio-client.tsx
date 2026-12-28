@@ -1365,7 +1365,7 @@ export function StudioClient() {
               <div className="creation-card-head">
                 <span className="eyebrow">VOICE DESIGN · 设计音色</span>
                 <h2>用自然语言描述理想音色</h2>
-                <p>聚焦声音本身的年龄、质地、情绪与节奏，不要把混响、EQ 或压缩当成音色。</p>
+                <p>从年龄、质地、情绪与节奏描绘你理想中的声线。</p>
               </div>
               <div className="field-grid two">
                 {Object.entries({ age: "年龄", gender: "性别", texture: "声音质感", emotion: "气质", pace: "节奏", role: "角色名称" }).map(([key, label]) => (
@@ -1448,7 +1448,6 @@ export function StudioClient() {
                   <Save size={15} />{designSaving ? "正在保存" : designLocked ? "保存成功" : "保存到音色库"}
                 </button>
               </div>
-              <p className="helper-text">保存的是音色配方，不是永久 Voice ID；即时试听每次都按当前描述重新生成。</p>
             </aside>
           </div>
         </div>
@@ -1471,7 +1470,7 @@ export function StudioClient() {
               <ul className="checklist">
                 <li><Check size={14} /><span>单人清晰朗读，无背景音乐与明显混响</span></li>
                 <li><Check size={14} /><span>建议 10–30 秒自然语速，避免过大爆音</span></li>
-                <li><Check size={14} /><span>样本仅存于本机工作区，不上传第三方</span></li>
+                <li><Check size={14} /><span>样本保存于本机工作区，可随时复用</span></li>
               </ul>
               <p className="helper-text">保存后可在「语音合成」与「多段脚本」中直接选用该克隆音色。</p>
             </aside>

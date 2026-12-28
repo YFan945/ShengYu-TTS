@@ -50,6 +50,69 @@ let tray = null;
 let quitting = false;
 let closePromptOpen = false;
 let updates = null;
+let dialogHostReady = false;
+let dialogSeq = 0;
+const pendingDialogs = new Map();
+const dialogReadyWaiters = [];
+
+function markDialogHostReady() {
+  dialogHostReady = true;
+  while (dialogReadyWaiters.length) {
+    const resolve = dialogReadyWaiters.shift();
+    resolve?.(true);
+  }
+}
+
+function waitForDialogHost(timeoutMs = 1500) {
+  if (dialogHostReady) return Promise.resolve(true);
+  return new Promise((resolve) => {
+    const timer = setTimeout(() => {
+      const idx = dialogReadyWaiters.indexOf(done);
+      if (idx >= 0) dialogReadyWaiters.splice(idx, 1);
+      resolve(false);
+    }, timeoutMs);
+    const done = (ok) => { clearTimeout(timer); resolve(ok); };
+    dialogReadyWaiters.push(done);
+  });
+}
+
+function settlePendingDialogs() {
+  for (const [id, entry] of pendingDialogs.entries()) {
+    pendingDialogs.delete(id);
+    entry.resolve({ response: entry.cancelId, checkboxChecked: false });
+  }
+}
+
+async function showAppDialog(options) {
+  const buttons = Array.isArray(options.buttons) && options.buttons.length > 0 ? options.buttons : ["知道了"];
+  const defaultId = typeof options.defaultId === "number" ? options.defaultId : 0;
+  const cancelId = typeof options.cancelId === "number" ? options.cancelId : buttons.length - 1;
+  if (mainWindow && !mainWindow.isDestroyed() && !dialogHostReady) {
+    await waitForDialogHost(1500);
+  }
+  if (!mainWindow || mainWindow.isDestroyed() || !dialogHostReady) {
+    return mainWindow && !mainWindow.isDestroyed()
+      ? dialog.showMessageBox(mainWindow, { ...options, buttons, defaultId, cancelId })
+      : dialog.showMessageBox({ ...options, buttons, defaultId, cancelId });
+  }
+  showMainWindow();
+  const id = ++dialogSeq;
+  return new Promise((resolve) => {
+    pendingDialogs.set(id, { resolve, cancelId });
+    mainWindow.webContents.send("desktop-dialog-open", {
+      id,
+      type: options.type || "info",
+      title: options.title || "声屿",
+      message: options.message || "",
+      detail: options.detail || "",
+      buttons,
+      defaultId,
+      cancelId,
+      dangerId: typeof options.dangerId === "number" ? options.dangerId : -1,
+      checkboxLabel: options.checkboxLabel || "",
+    });
+  });
+}
 
 function log(message) {
   try {
@@ -125,13 +188,14 @@ async function handleWindowClose() {
   }
 
   closePromptOpen = true;
-  const result = await dialog.showMessageBox(mainWindow, {
+  const result = await showAppDialog({
     type: "question",
     title: "关闭 ShengYu Voice Studio",
     message: "关闭窗口后要如何运行？",
     detail: "后台运行会保留系统托盘图标和本地服务；完全退出会停止当前后台活动。",
     buttons: ["后台运行", "完全退出", "取消"],
     defaultId: 0,
+    dangerId: 1,
     cancelId: 2,
     checkboxLabel: "记住我的选择，可在设置中修改",
   });
@@ -201,9 +265,7 @@ function configureDesktopUpdates() {
     version: app.getVersion(),
     log,
     isWindowVisible: () => Boolean(mainWindow?.isVisible() && !mainWindow.isMinimized()),
-    showMessage: (options) => mainWindow
-      ? dialog.showMessageBox(mainWindow, { title: "声屿软件更新", ...options })
-      : dialog.showMessageBox({ title: "声屿软件更新", ...options }),
+    showMessage: (options) => showAppDialog({ title: "声屿软件更新", ...options }),
     notifyBackground: (version) => ensureTray().displayBalloon({
       title: "声屿更新已下载",
       content: version + " 已就绪。点击通知或左下角更新圆环进行安装。",
@@ -361,6 +423,22 @@ async function createWindow() {
     if (!event.senderFrame.url.startsWith(url + "/")) return;
     updates?.install();
   });
+  ipcMain.on("desktop-dialog-ready", (event) => {
+    if (!mainWindow || event.sender !== mainWindow.webContents || event.senderFrame !== mainWindow.webContents.mainFrame) return;
+    if (!event.senderFrame.url.startsWith(url + "/")) return;
+    markDialogHostReady();
+  });
+  ipcMain.on("desktop-dialog-response", (event, id, payload) => {
+    if (!mainWindow || event.sender !== mainWindow.webContents || event.senderFrame !== mainWindow.webContents.mainFrame) return;
+    if (!event.senderFrame.url.startsWith(url + "/")) return;
+    const entry = pendingDialogs.get(id);
+    if (!entry) return;
+    pendingDialogs.delete(id);
+    entry.resolve({
+      response: typeof payload?.response === "number" ? payload.response : entry.cancelId,
+      checkboxChecked: Boolean(payload?.checkboxChecked),
+    });
+  });
   const keepLocal = (event, target) => {
     try {
       if (new URL(event.url || target).origin === url) return;
@@ -379,11 +457,15 @@ async function createWindow() {
     event.preventDefault();
     void handleWindowClose();
   });
-  mainWindow.on("closed", () => { mainWindow = null; });
+  mainWindow.on("closed", () => {
+    dialogHostReady = false;
+    settlePendingDialogs();
+    mainWindow = null;
+  });
   await mainWindow.loadURL(url);
   configureDesktopUpdates();
   if (!process.env.MIMO_API_KEY) {
-    const result = await dialog.showMessageBox(mainWindow, {
+    const result = await showAppDialog({
       type: "info",
       title: "配置语音服务 API Key",
       message: "声屿已经可以使用，但生成真实音频前需要配置语音服务 API Key。",
@@ -395,7 +477,7 @@ async function createWindow() {
     if (result.response === 0 || result.response === 1) {
       if (result.response === 1) {
         await shell.openExternal(MIMO_CONSOLE_URL).catch(() => {
-          dialog.showErrorBox("无法打开 API 控制台", MIMO_CONSOLE_URL);
+          void showAppDialog({ type: "error", title: "无法打开 API 控制台", message: "请手动在浏览器访问下方地址", detail: MIMO_CONSOLE_URL, buttons: ["知道了"], defaultId: 0, cancelId: 0 });
         });
       }
       await mainWindow?.loadURL(url + "/settings");

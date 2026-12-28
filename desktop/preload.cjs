@@ -11,4 +11,12 @@ contextBridge.exposeInMainWorld("shengyuDesktop", {
     ipcRenderer.on("update-status", listener);
     return () => ipcRenderer.removeListener("update-status", listener);
   },
+  notifyDialogHostReady: () => ipcRenderer.send("desktop-dialog-ready"),
+  onDesktopDialog: (callback) => {
+    if (typeof callback !== "function") return () => {};
+    const listener = (_event, request) => callback(request);
+    ipcRenderer.on("desktop-dialog-open", listener);
+    return () => ipcRenderer.removeListener("desktop-dialog-open", listener);
+  },
+  respondDesktopDialog: (id, payload) => ipcRenderer.send("desktop-dialog-response", id, payload),
 });

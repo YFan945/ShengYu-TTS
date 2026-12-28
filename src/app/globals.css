@@ -2900,11 +2900,107 @@ select option { color: var(--ink); background: var(--surface); }
 .audio-time { color: var(--muted); font: 600 11px/1 "Manrope Variable", sans-serif; font-variant-numeric: tabular-nums; }
 .audio-speed-btn { height: 24px; padding: 0 6px; border: 1px solid var(--line); border-radius: 6px; background: var(--surface); font-size: 11px; font-weight: 650; cursor: pointer; }
 
+.shengyu-dialog-backdrop { z-index: 120; }
+.shengyu-dialog {
+  width: min(440px, calc(100vw - 32px));
+  padding: 20px 22px 18px;
+  border: 1px solid var(--line-strong);
+  border-radius: 18px;
+  background: var(--surface);
+  box-shadow: var(--shadow-float);
+  display: grid;
+  gap: 14px;
+  animation: shengyu-dialog-in 0.16s ease-out;
+}
+.shengyu-dialog-head {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+}
+.shengyu-dialog-badge {
+  width: 36px;
+  height: 36px;
+  border-radius: 11px;
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+  background: var(--coral-soft);
+  color: var(--coral);
+}
+.shengyu-dialog-badge.tone-warning { background: var(--warning-soft); color: var(--warning); }
+.shengyu-dialog-badge.tone-error { background: var(--danger-soft); color: var(--danger); }
+.shengyu-dialog-titles {
+  min-width: 0;
+  flex: 1;
+  display: grid;
+  gap: 2px;
+}
+.shengyu-dialog-eyebrow {
+  font-size: 11.5px;
+  font-weight: 640;
+  color: var(--faint);
+}
+.shengyu-dialog-titles strong {
+  font-size: 15.5px;
+  font-weight: 720;
+  line-height: 1.4;
+  color: var(--ink);
+}
+.shengyu-dialog-close {
+  width: 28px;
+  height: 28px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--faint);
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+.shengyu-dialog-close:hover { background: var(--surface-muted); color: var(--ink); }
+.shengyu-dialog-detail {
+  margin: 0;
+  color: var(--muted);
+  font-size: 13px;
+  line-height: 1.65;
+}
+.shengyu-dialog-checkbox {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 9px 11px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--canvas);
+  color: var(--muted);
+  font-size: 12.5px;
+  cursor: pointer;
+  user-select: none;
+}
+.shengyu-dialog-checkbox input {
+  width: 15px;
+  height: 15px;
+  accent-color: var(--coral);
+  cursor: pointer;
+}
+.shengyu-dialog-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 8px;
+  padding-top: 4px;
+}
+@keyframes shengyu-dialog-in {
+  from { opacity: 0; transform: translateY(6px) scale(0.98); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}
+
 .confirm-dialog {
   width: min(400px, calc(100vw - 32px));
-  padding: 24px;
-  border: 1px solid var(--line);
-  border-radius: 16px;
+  padding: 22px;
+  border: 1px solid var(--line-strong);
+  border-radius: 18px;
   background: var(--surface);
   box-shadow: var(--shadow-float);
   display: grid;
@@ -2912,6 +3008,7 @@ select option { color: var(--ink); background: var(--surface); }
   gap: 8px;
   text-align: center;
   margin: auto;
+  animation: shengyu-dialog-in 0.16s ease-out;
 }
 .confirm-dialog > svg { color: var(--warning); }
 .confirm-dialog > svg.danger-icon { color: var(--danger); }

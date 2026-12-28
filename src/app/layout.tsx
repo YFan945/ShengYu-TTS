@@ -6,6 +6,7 @@ import { Sidebar } from "@/components/sidebar";
 import { AppPreferences } from "@/components/app-preferences";
 import { AudioCompletionProvider } from "@/components/audio-completion-provider";
 import { AudioDockProvider } from "@/components/audio-dock-provider";
+import { DesktopDialogHost } from "@/components/desktop-dialog-host";
 
 export const metadata: Metadata = {
   title: "声屿 · 语音创作台",
@@ -32,6 +33,7 @@ export default function RootLayout({ children }: Readonly<{ children: React.Reac
               </AudioCompletionProvider>
             </div>
           </div>
+          <DesktopDialogHost />
         </AppPreferences>
       </body>
     </html>

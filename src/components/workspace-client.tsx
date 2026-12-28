@@ -182,7 +182,7 @@ export function WorkspaceClient() {
                 <RefreshCcw size={14} />清理已到期回收站<span>按 7 天规则</span>
               </button>
               <button type="button" onClick={() => void cleanup("failed")} disabled={busy}>
-                <Trash2 size={14} />清理失败记录<span>不影响已完成作品</span>
+                <Trash2 size={14} />清理失败记录<span>移除报错条目</span>
               </button>
               <button type="button" onClick={() => void cleanup("previews")} disabled={busy}>
                 <Waves size={14} />清理试听缓存<span>{stats ? size(stats.bytes.previews) : "暂无"}</span>
