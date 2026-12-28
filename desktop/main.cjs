@@ -1,9 +1,10 @@
-const { app, BrowserWindow, Menu, Tray, dialog, nativeImage, nativeTheme, shell } = require("electron");
+const { app, autoUpdater: electronAutoUpdater, BrowserWindow, Menu, Tray, dialog, nativeImage, nativeTheme, shell } = require("electron");
 const { spawn } = require("node:child_process");
 const { createServer } = require("node:net");
 const { existsSync, mkdirSync, readFileSync, writeFileSync, appendFileSync } = require("node:fs");
 const path = require("node:path");
 const http = require("node:http");
+const { createUpdater, supportsUpdates } = require("./updates.cjs");
 
 function configureUserDataPath() {
   const environmentPath = process.env.SHENGYU_USER_DATA_DIR?.trim();
@@ -46,6 +47,7 @@ let serverProcess = null;
 let tray = null;
 let quitting = false;
 let closePromptOpen = false;
+let updates = null;
 
 function log(message) {
   try {
@@ -85,10 +87,12 @@ function ensureTray() {
   tray.setToolTip("ShengYu Voice Studio");
   tray.setContextMenu(Menu.buildFromTemplate([
     { label: "打开声屿", click: showMainWindow },
+    ...(updates ? [{ label: "检查更新", click: checkForDesktopUpdates }] : []),
     { type: "separator" },
     { label: "完全退出", click: () => { quitting = true; app.quit(); } },
   ]));
   tray.on("click", showMainWindow);
+  tray.on("balloon-click", checkForDesktopUpdates);
   return tray;
 }
 
@@ -157,6 +161,49 @@ function loadLocalConfiguration() {
   const executableConfig = path.join(path.dirname(process.execPath), ".env.local");
   for (const file of [userConfig, executableConfig, path.join(process.cwd(), ".env.local"), path.join(process.cwd(), ".env")]) parseEnvFile(file);
   return userConfig;
+}
+
+function checkForDesktopUpdates() {
+  showMainWindow();
+  void updates?.check(true);
+}
+
+function configureDesktopUpdates() {
+  if (!supportsUpdates({
+    packaged: app.isPackaged,
+    platform: process.platform,
+    installed: existsSync(path.join(path.dirname(process.execPath), "data-location.txt")),
+    portable: Boolean(process.env.PORTABLE_EXECUTABLE_FILE || process.env.PORTABLE_EXECUTABLE_DIR),
+  })) return;
+
+  const { autoUpdater } = require("electron-updater");
+  autoUpdater.installDirectory = path.dirname(process.execPath);
+  updates = createUpdater({
+    updater: autoUpdater,
+    version: app.getVersion(),
+    log,
+    isWindowVisible: () => Boolean(mainWindow?.isVisible() && !mainWindow.isMinimized()),
+    showMessage: (options) => mainWindow
+      ? dialog.showMessageBox(mainWindow, { title: "声屿软件更新", ...options })
+      : dialog.showMessageBox({ title: "声屿软件更新", ...options }),
+    notifyBackground: (version) => ensureTray().displayBalloon({
+      title: "声屿更新已下载",
+      content: version + " 已就绪。点击通知或从托盘选择「检查更新」进行安装。",
+    }),
+  });
+  // Electron closes windows before its normal before-quit event during an update.
+  electronAutoUpdater.on("before-quit-for-update", () => { quitting = true; });
+  Menu.setApplicationMenu(Menu.buildFromTemplate([
+    { label: "编辑", submenu: [
+      { role: "undo", label: "撤销" }, { role: "redo", label: "重做" },
+      { type: "separator" }, { role: "cut", label: "剪切" }, { role: "copy", label: "复制" },
+      { role: "paste", label: "粘贴" }, { role: "selectAll", label: "全选" },
+    ] },
+    { label: "帮助", submenu: [
+      { label: "检查更新", click: checkForDesktopUpdates },
+      { label: "声屿 " + app.getVersion(), enabled: false },
+    ] },
+  ]));
 }
 
 function reservePort() {
@@ -268,6 +315,7 @@ async function createWindow() {
   });
   mainWindow.on("closed", () => { mainWindow = null; });
   await mainWindow.loadURL(url);
+  configureDesktopUpdates();
   if (!process.env.MIMO_API_KEY) {
     const result = await dialog.showMessageBox(mainWindow, {
       type: "info",
@@ -297,5 +345,5 @@ else {
 }
 
 app.on("activate", showMainWindow);
-app.on("before-quit", () => { quitting = true; stopLocalServer(); tray?.destroy(); tray = null; });
+app.on("before-quit", () => { quitting = true; updates?.stop(); stopLocalServer(); tray?.destroy(); tray = null; });
 app.on("window-all-closed", () => { if (quitting) app.quit(); });

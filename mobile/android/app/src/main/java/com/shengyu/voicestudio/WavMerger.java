@@ -5,6 +5,7 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 
 /** 将多段 PCM16 WAV 按指定段间静默停顿拼接为单一 24kHz 单声道 WAV。 */
 final class WavMerger {
@@ -23,9 +24,38 @@ final class WavMerger {
         Parsed(short[] samples, int pauseMs) { this.samples = samples; this.pauseMs = pauseMs; }
     }
 
+    static final class Result {
+        final byte[] wav;
+        final List<Long> startsMs;
+        final List<Long> endsMs;
+        Result(byte[] wav, List<Long> startsMs, List<Long> endsMs) {
+            this.wav = wav;
+            this.startsMs = startsMs;
+            this.endsMs = endsMs;
+        }
+
+        byte[] subtitles(List<String> texts) {
+            StringBuilder result = new StringBuilder();
+            for (int i = 0; i < texts.size(); i++) {
+                String spoken = texts.get(i).trim().replaceFirst("^\\(唱歌\\)", "")
+                    .replaceAll("\\[[^\\]\\r\\n]+\\]", "").replaceAll("\\s+", " ").trim();
+                result.append(i + 1).append("\r\n")
+                    .append(timestamp(startsMs.get(i))).append(" --> ")
+                    .append(timestamp(Math.max(startsMs.get(i) + 1, endsMs.get(i)))).append("\r\n")
+                    .append(spoken).append("\r\n\r\n");
+            }
+            return result.toString().getBytes(StandardCharsets.UTF_8);
+        }
+    }
+
+    private static String timestamp(long ms) {
+        return String.format(Locale.ROOT, "%02d:%02d:%02d,%03d",
+            ms / 3600000, ms / 60000 % 60, ms / 1000 % 60, ms % 1000);
+    }
+
     private WavMerger() {}
 
-    static byte[] merge(List<SegmentBytes> items, int targetRate) throws IOException {
+    static Result merge(List<SegmentBytes> items, int targetRate) throws IOException {
         if (items == null || items.isEmpty()) throw new IOException("请至少选择一段音频进行拼接。");
         List<Parsed> parsed = new ArrayList<>();
         int totalSamples = 0;
@@ -40,22 +70,25 @@ final class WavMerger {
         }
 
         byte[] pcm = new byte[totalSamples * 2];
+        List<Long> startsMs = new ArrayList<>(), endsMs = new ArrayList<>();
         int cursor = 0;
         for (int i = 0; i < parsed.size(); i++) {
             Parsed part = parsed.get(i);
+            startsMs.add(Math.round(cursor * 1000.0 / targetRate));
             for (short s : part.samples) {
                 pcm[cursor * 2] = (byte) (s & 0xff);
                 pcm[cursor * 2 + 1] = (byte) ((s >>> 8) & 0xff);
                 cursor++;
             }
+            endsMs.add(Math.round(cursor * 1000.0 / targetRate));
             if (i < parsed.size() - 1 && part.pauseMs > 0) {
                 cursor += Math.round((targetRate * (long) part.pauseMs) / 1000f);
             }
         }
-        return wrapWav(pcm, targetRate);
+        return new Result(wrapWav(pcm, targetRate), startsMs, endsMs);
     }
 
-    private static short[] parseAndResample(byte[] bytes, int targetRate) throws IOException {
+    static short[] parseAndResample(byte[] bytes, int targetRate) throws IOException {
         if (bytes.length < 44 || bytes[0] != 'R' || bytes[1] != 'I' || bytes[2] != 'F' || bytes[3] != 'F'
             || bytes[8] != 'W' || bytes[9] != 'A' || bytes[10] != 'V' || bytes[11] != 'E') {
             throw new IOException("多段拼接仅支持 WAV 格式片段。");

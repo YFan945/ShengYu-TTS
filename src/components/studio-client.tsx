@@ -17,7 +17,6 @@ type Panel = "synthesis" | "design" | "clone";
 type ScriptMode = "single" | "segments";
 type SaveFeedback = { tone: "success" | "warning"; text: string };
 const RECENT_VOICES_KEY = "shengyu-recent-voices";
-const DEFAULT_SCRIPT = "雨停以后，城市像刚刚醒来。我们把脚步放慢一点，听见风从树梢经过，也听见自己真正想说的话。";
 const DEFAULT_DIRECTION = "温暖、松弛，像在傍晚的电台里与一位老朋友说话；语速稍慢，句尾自然收住。";
 
 const panels: Array<{ id: Panel; label: string; hint: string; icon: typeof Mic2 }> = [
@@ -65,12 +64,15 @@ export function StudioClient() {
   const [projects, setProjects] = useState<ProjectDto[]>([]);
   const [project, setProject] = useState<ProjectDto | null>(null);
   const [deletingProject, setDeletingProject] = useState(false);
-  const [text, setText] = useState(DEFAULT_SCRIPT);
+  const [text, setText] = useState("");
   const [direction, setDirection] = useState(DEFAULT_DIRECTION);
   const [segments, setSegments] = useState<ScriptSegment[]>([]);
   const [defaultPauseMs, setDefaultPauseMs] = useState(300);
   const [generatingSegmentId, setGeneratingSegmentId] = useState<string | null>(null);
   const [batchRunning, setBatchRunning] = useState(false);
+  const [batchProgress, setBatchProgress] = useState("");
+  const [segmentFailures, setSegmentFailures] = useState<Record<string, string>>({});
+  const stopBatch = useRef(false);
   const [mergingSegments, setMergingSegments] = useState(false);
 
   const [query, setQuery] = useState(""); const [origin, setOrigin] = useState(""); const [gender, setGender] = useState(""); const [language, setLanguage] = useState("");
@@ -85,6 +87,11 @@ export function StudioClient() {
   const previewAbort = useRef<AbortController | null>(null); const previewAudio = useRef<HTMLAudioElement | null>(null);
   const pcmDoneTimer = useRef<number | null>(null);
   const lastSavedDigest = useRef("");
+  const draftQueue = useRef(Promise.resolve());
+  const projectTransition = useRef(false);
+  const [changingProject, setChangingProject] = useState(false);
+  const [saveError, setSaveError] = useState("");
+  const historyRequest = useRef(0);
   const designSaveGuard = useRef(false);
   const selectedVoice = voices.find((item) => item.id === voiceId) || null;
   const composedPrompt = useMemo(() => designPrompt || `${design.age}的${design.gender}声音，${design.texture}；说话${design.emotion}，节奏${design.pace}，像一位${design.role}。`, [design, designPrompt]);
@@ -122,32 +129,41 @@ export function StudioClient() {
   }, []);
 
   const loadHistory = useCallback(async (projectId?: string) => {
+    const requestId = ++historyRequest.current;
     try {
       const qs = projectId ? `?projectId=${encodeURIComponent(projectId)}&limit=8` : "?limit=8";
       const r = await fetch(`/api/generations${qs}`, { cache: "no-store" });
       if (r.ok) {
         const items = (await r.json()).items as GenerationDto[];
-        setResults(items.slice(0, 8));
-        setSelected([]);
+        if (requestId === historyRequest.current) {
+          setResults(items.slice(0, 8));
+          setSelected([]);
+        }
       }
     } catch { /* 历史加载失败不打断创作 */ }
   }, []);
 
   const applyProject = useCallback((nextProject: ProjectDto, voiceList?: VoiceAssetDto[], keepUrlVoice = false) => {
-    const nextText = nextProject.script || DEFAULT_SCRIPT;
-    const nextDirection = nextProject.direction || DEFAULT_DIRECTION;
+    const nextText = nextProject.script;
+    const nextDirection = nextProject.direction ?? DEFAULT_DIRECTION;
     const nextSegments = parseSegments(nextProject.segmentsJson);
     const urlVoiceId = keepUrlVoice ? new URLSearchParams(window.location.search).get("voiceId") : null;
-    const targetVoiceId = urlVoiceId || nextProject.voiceAssetId || "";
     const availableVoices = voiceList || voices;
+    const requestedVoiceId = urlVoiceId || nextProject.voiceAssetId;
+    const targetVoiceId = availableVoices.find((item) => item.id === requestedVoiceId)?.id
+      || availableVoices.find((item) => item.id === "system-preset-冰糖")?.id
+      || availableVoices[0]?.id || "";
 
+    setSavedAt(null);
+    setSaveError("");
     setProject(nextProject);
     setText(nextText);
     setDirection(nextDirection);
     setSegments(nextSegments);
-    if (targetVoiceId && (!availableVoices.length || availableVoices.some((v) => v.id === targetVoiceId))) {
-      setVoiceId(targetVoiceId);
-    }
+    setSegmentFailures({});
+    setBatchProgress("");
+    setScriptMode(nextSegments.length ? "segments" : "single");
+    setVoiceId(targetVoiceId);
     lastSavedDigest.current = JSON.stringify({
       id: nextProject.id,
       title: nextProject.title,
@@ -196,40 +212,61 @@ export function StudioClient() {
     if (pcmDoneTimer.current !== null) window.clearTimeout(pcmDoneTimer.current);
   }, []);
 
-  useEffect(() => {
-    if (!project) return;
+  const saveDraft = useCallback(async () => {
+    if (!project) return true;
     const payload = {
       id: project.id,
-      title: project.title,
+      title: project.title.trim() || "未命名作品",
       script: text,
       voiceAssetId: voiceId || null,
       direction,
       segmentsJson: segments.length ? JSON.stringify(segments) : null,
     };
     const digest = JSON.stringify(payload);
-    if (digest === lastSavedDigest.current) return;
-    const timer = setTimeout(() => {
-      fetch(`/api/projects/${project.id}`, {
-        method: "PATCH",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          title: project.title || "未命名作品",
-          script: text,
-          defaultMode: "preset",
-          voiceAssetId: voiceId || null,
-          direction,
-          segmentsJson: payload.segmentsJson,
-        }),
-      }).then((response) => {
-        if (response.ok) {
-          lastSavedDigest.current = digest;
-          setSavedAt(Date.now());
-          setProjects((list) => list.map((item) => item.id === project.id ? { ...item, title: project.title, script: text, voiceAssetId: voiceId || null, direction, segmentsJson: payload.segmentsJson, updatedAt: Date.now() } : item));
+    const save = draftQueue.current.then(async () => {
+      if (digest === lastSavedDigest.current) return true;
+      try {
+        const response = await fetch(`/api/projects/${project.id}`, {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(payload),
+        });
+        if (!response.ok) {
+          const error = await response.json().catch(() => null);
+          throw new Error(error?.error || "无法保存草稿");
         }
-      }).catch(() => undefined);
+        lastSavedDigest.current = digest;
+        setSaveError("");
+        setSavedAt(Date.now());
+        setProjects((list) => list.map((item) => item.id === project.id ? { ...item, ...payload, updatedAt: Date.now() } : item));
+        return true;
+      } catch (error) {
+        setSaveError(error instanceof Error ? error.message : "无法保存草稿");
+        return false;
+      }
+    });
+    draftQueue.current = save.then(() => undefined);
+    return save;
+  }, [project, text, voiceId, direction, segments]);
+
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      if (!projectTransition.current) void saveDraft();
     }, 700);
     return () => clearTimeout(timer);
-  }, [project, text, voiceId, direction, segments]);
+  }, [saveDraft]);
+
+  async function changeProject(action: () => void | Promise<void>) {
+    if (projectTransition.current || busy || batchRunning || generatingSegmentId || mergingSegments) return;
+    projectTransition.current = true;
+    setChangingProject(true);
+    try {
+      if (await saveDraft()) await action();
+    } finally {
+      projectTransition.current = false;
+      setChangingProject(false);
+    }
+  }
 
   async function createProject() {
     const title = `新作品 ${projects.length + 1}`;
@@ -253,10 +290,10 @@ export function StudioClient() {
   function switchProject(projectId: string) {
     const target = projects.find((item) => item.id === projectId);
     if (!target || target.id === project?.id) return;
-    applyProject(target, voices, false);
-    const segs = parseSegments(target.segmentsJson);
-    setScriptMode(segs.length > 0 ? "segments" : "single");
-    setMessage(`已切换到项目“${target.title}”。`);
+    void changeProject(() => {
+      applyProject(target, voices, false);
+      setMessage("已切换到项目“" + target.title + "”。");
+    });
   }
 
   async function confirmDeleteProject() {
@@ -298,7 +335,7 @@ export function StudioClient() {
 
   async function generate(streaming: boolean, autoPlay = false, override?: { voiceAssetId?: string; text?: string; direction?: string }) {
     const activeText = (override?.text ?? text).trim();
-    if (busy || !selectedVoice || !activeText) return;
+    if (busy || projectTransition.current || batchRunning || generatingSegmentId || mergingSegments || !selectedVoice || !activeText) return;
     const activeVoice = (override?.voiceAssetId && voices.find((v) => v.id === override.voiceAssetId)) || selectedVoice;
     recordRecentVoice(activeVoice.id);
     if (pcmDoneTimer.current !== null) { window.clearTimeout(pcmDoneTimer.current); pcmDoneTimer.current = null; }
@@ -376,10 +413,12 @@ export function StudioClient() {
   }
 
   async function generateSingleSegment(segment: ScriptSegment): Promise<GenerationDto | null> {
-    if (!segment.voiceAssetId || !segment.text.trim()) return null;
+    if (!segment.text.trim()) return null;
     setGeneratingSegmentId(segment.id);
+    setSegmentFailures((current) => ({ ...current, [segment.id]: "" }));
     setMessage("正在生成分段音频…");
     try {
+      if (!voices.some((voice) => voice.id === segment.voiceAssetId)) throw new Error("请为本段选择可用的音色。");
       const response = await fetch("/api/generations", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -399,36 +438,45 @@ export function StudioClient() {
       setMessage("分段音频已生成，可继续试听或拼接。");
       return created;
     } catch (error) {
-      setMessage(error instanceof Error ? error.message : "分段生成失败");
+      const message = error instanceof Error ? error.message : "分段生成失败";
+      setSegmentFailures((current) => ({ ...current, [segment.id]: message }));
+      setMessage(message);
       return null;
     } finally {
       setGeneratingSegmentId(null);
     }
   }
 
-  async function generateAllPendingSegments() {
-    if (batchRunning) return;
-    const pending = segments.filter((seg) => seg.text.trim() && !(seg.generationId && seg.audioUrl));
+  async function generateAllPendingSegments(failedOnly = false) {
+    if (batchRunning || generatingSegmentId || mergingSegments || busy || projectTransition.current) return;
+    const pending = segments.filter((seg) => seg.text.trim() &&
+      (failedOnly ? segmentFailures[seg.id] : !(seg.generationId && seg.audioUrl)));
     if (!pending.length) return;
+    stopBatch.current = false;
     setBatchRunning(true);
     let succeeded = 0;
+    let processed = 0;
     try {
       for (const seg of pending) {
-        const res = await generateSingleSegment(seg);
-        if (!res) break;
-        succeeded += 1;
+        if (stopBatch.current) break;
+        setBatchProgress("正在处理 " + (processed + 1) + " / " + pending.length + " · 脚本第 " + (segments.indexOf(seg) + 1) + " 段");
+        const result = await generateSingleSegment(seg);
+        if (result) succeeded += 1;
+        processed += 1;
       }
-      setMessage(`批量生成完成：成功 ${succeeded} / ${pending.length} 段。`);
+      const summary = "成功 " + succeeded + " 段，失败 " + (processed - succeeded) + " 段，未处理 " + (pending.length - processed) + " 段。";
+      setBatchProgress(summary);
+      setMessage(summary);
     } finally {
       setBatchRunning(false);
     }
   }
 
-  async function mergeAllSegments() {
-    const ready = segments.filter((seg) => Boolean(seg.generationId && seg.audioUrl));
-    if (ready.length < 2 || mergingSegments) return;
+  async function mergeAllSegments(format: "wav" | "mp3" | "srt") {
+    if (segments.length < 2 || segments.length > 100 || mergingSegments ||
+        segments.some((seg) => !seg.generationId || !seg.audioUrl)) return;
     setMergingSegments(true);
-    setMessage("正在拼接多段音频…");
+    setMessage("正在准备导出…");
     try {
       const response = await fetch("/api/generations/merge", {
         method: "POST",
@@ -436,17 +484,36 @@ export function StudioClient() {
         body: JSON.stringify({
           projectId: project?.id,
           title: project?.title,
-          segments: ready.map((seg) => ({ generationId: seg.generationId, pauseMs: seg.pauseMs })),
+          format,
+          segments: segments.map((seg) => ({ generationId: seg.generationId, pauseMs: seg.pauseMs, text: seg.text })),
         }),
       });
-      const body = await response.json();
-      if (!response.ok) throw new Error(body.error || "音频拼接失败");
-      const merged = body as GenerationDto;
+      if (!response.ok) {
+        const body = await response.json();
+        throw new Error(body.error || "导出失败");
+      }
+      if (format === "srt") {
+        const url = URL.createObjectURL(await response.blob());
+        const link = document.createElement("a");
+        link.href = url;
+        link.download = (project?.title?.replace(/[<>:"/\\|?*]/g, "_") || "声屿字幕") + ".srt";
+        link.click();
+        window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+        setMessage("SRT 字幕已导出。");
+        return;
+      }
+      const merged = await response.json() as GenerationDto;
       setResults((items) => [merged, ...items]);
       setSelected((ids) => [merged.id, ...ids].slice(0, 2));
-      setMessage(`已将 ${ready.length} 段音频拼接为完整 WAV，并保存到最近版本与历史。`);
+      if (merged.audioUrl) {
+        const link = document.createElement("a");
+        link.href = merged.audioUrl + "?download=1";
+        link.download = "";
+        link.click();
+      }
+      setMessage("已拼接 " + segments.length + " 段音频并保存为 " + format.toUpperCase() + "。");
     } catch (error) {
-      setMessage(error instanceof Error ? error.message : "音频拼接失败");
+      setMessage(error instanceof Error ? error.message : "导出失败");
     } finally {
       setMergingSegments(false);
     }
@@ -518,22 +585,24 @@ export function StudioClient() {
                 aria-label="切换项目"
                 className="project-switcher"
                 value={project?.id || ""}
+                disabled={changingProject || busy || anySegmentBusy}
                 onChange={(e) => switchProject(e.target.value)}
               >
                 {projects.map((item) => <option key={item.id} value={item.id}>{item.title}</option>)}
               </select>
-              <button type="button" className="project-icon-btn" onClick={() => void createProject()} title="新建项目" aria-label="新建项目"><FolderPlus size={15} /><span>新建</span></button>
-              <button type="button" className="project-icon-btn danger" disabled={projects.length <= 1} onClick={() => setDeletingProject(true)} title={projects.length <= 1 ? "至少保留一个项目" : "删除当前项目"} aria-label="删除当前项目"><Trash2 size={15} /></button>
+              <button type="button" className="project-icon-btn" disabled={changingProject || busy || anySegmentBusy} onClick={() => void changeProject(createProject)} title="新建项目" aria-label="新建项目"><FolderPlus size={15} /><span>新建</span></button>
+              <button type="button" className="project-icon-btn danger" disabled={projects.length <= 1 || changingProject || busy || anySegmentBusy} onClick={() => setDeletingProject(true)} title={projects.length <= 1 ? "至少保留一个项目" : "删除当前项目"} aria-label="删除当前项目"><Trash2 size={15} /></button>
             </div>
           )}
         </div>
-        <input className="project-title" aria-label="项目名称" value={project?.title || "正在建立项目"} onChange={(e) => project && setProject({ ...project, title: e.target.value })} />
+        <input className="project-title" disabled={changingProject} aria-label="项目名称" value={project?.title ?? "正在建立项目"} maxLength={120} onChange={(e) => project && setProject({ ...project, title: e.target.value })} />
+        {saveError && <p className="status-message" role="alert">{saveError} <button type="button" className="button ghost" disabled={changingProject} onClick={() => void saveDraft()}>重试保存</button></p>}
       </div>
       {health && !health.configured ? <Link href="/settings" className="health-pill offline" title="前往设置配置 MiMo API Key"><Activity size={15} />等待 API Key</Link> : <button type="button" className={`health-pill ${health?.reachable ? "online" : "offline"}`} onClick={() => void checkHealth()} disabled={checkingHealth} title={`${health?.message || "点击重新检查 MiMo 连接状态"}（点击刷新）`}><Activity size={15} className={checkingHealth ? "spin" : ""} />{checkingHealth ? "检查连接…" : health?.reachable ? "API 已连接" : health?.configured ? "连接异常" : "等待 API Key"}</button>}
     </header>
-    <div className="workflow-tabs" role="tablist" aria-label="创作模式">{panels.map(({ id, label, hint, icon: Icon }) => <button key={id} id={`studio-tab-${id}`} className={panel === id ? "active" : ""} onClick={() => setPanel(id)} role="tab" aria-selected={panel === id} aria-controls={`studio-panel-${id}`}><Icon size={18} /><span><strong>{label}</strong><small>{hint}</small></span></button>)}</div>
+    <div className="workflow-tabs" inert={changingProject} role="tablist" aria-label="创作模式">{panels.map(({ id, label, hint, icon: Icon }) => <button key={id} id={`studio-tab-${id}`} className={panel === id ? "active" : ""} onClick={() => setPanel(id)} role="tab" aria-selected={panel === id} aria-controls={`studio-panel-${id}`}><Icon size={18} /><span><strong>{label}</strong><small>{hint}</small></span></button>)}</div>
 
-    {panel === "synthesis" && <div className="studio-grid synthesis-workbench" role="tabpanel" id="studio-panel-synthesis" aria-labelledby="studio-tab-synthesis"><section className="script-panel">
+    {panel === "synthesis" && <div className="studio-grid synthesis-workbench" inert={changingProject} role="tabpanel" id="studio-panel-synthesis" aria-labelledby="studio-tab-synthesis"><section className="script-panel">
       <div className="panel-title">
         <div>
           <span className="eyebrow">合成音频</span>
@@ -562,15 +631,24 @@ export function StudioClient() {
                 ))}
               </span>
             </span>
-            <textarea value={direction} onChange={(e) => setDirection(e.target.value)} placeholder="描述语速、情绪、语气和使用场景" />
+            <textarea value={direction} maxLength={4000} onChange={(e) => setDirection(e.target.value)} placeholder="描述语速、情绪、语气和使用场景" />
           </label>
-          <label className="script-field">播报文本<textarea ref={textArea} value={text} onChange={(e) => setText(e.target.value)} onKeyDown={(event) => { if ((event.ctrlKey || event.metaKey) && event.key === "Enter" && !busy && selectedVoice && hasText) { event.preventDefault(); void generate(false); } }} placeholder="输入想让声音说出的内容，Ctrl+Enter 快速生成" /></label>
+          <label className="script-field">播报文本<textarea ref={textArea} value={text} maxLength={16000} onChange={(e) => setText(e.target.value)} onKeyDown={(event) => { if ((event.ctrlKey || event.metaKey) && event.key === "Enter" && !busy && selectedVoice && hasText) { event.preventDefault(); void generate(false); } }} placeholder="输入想让声音说出的内容，Ctrl+Enter 快速生成" /></label>
           <div className="tag-tray"><div><span>细粒度标签</span><small>点击插入光标位置 · Ctrl+Enter 快速生成</small></div><div className="tags">{audioTags.map((tag) => <button key={tag} type="button" onClick={() => insertTag(tag)}>[{tag}]</button>)}{selectedVoice?.capabilities.singing && <button type="button" className="sing-tag" onClick={() => setText((v) => v.startsWith("(唱歌)") ? v : `(唱歌)${v}`)}><Music2 size={13} />唱歌</button>}<button type="button" className="clear-tags-btn" onClick={clearInlineTags} title="一键移除所有 [标签] 与 (唱歌)"><Eraser size={13} />清除标签</button></div></div>
         </>
       ) : (
         <ScriptSegmentsEditor
+          key={project?.id}
           segments={segments}
-          onChange={setSegments}
+          onChange={(next) => {
+            setSegmentFailures((current) => Object.fromEntries(next.flatMap((segment) => {
+              const previous = segments.find((item) => item.id === segment.id);
+              return current[segment.id] && previous?.text === segment.text &&
+                previous?.direction === segment.direction && previous?.voiceAssetId === segment.voiceAssetId
+                ? [[segment.id, current[segment.id]]] : [];
+            })));
+            setSegments(next);
+          }}
           voices={voices}
           defaultVoiceId={voiceId}
           defaultDirection={direction}
@@ -581,7 +659,12 @@ export function StudioClient() {
           batchRunning={batchRunning}
           merging={mergingSegments}
           onGenerateSegment={async (seg) => { await generateSingleSegment(seg); }}
-          onGenerateAll={generateAllPendingSegments}
+          onGenerateAll={() => generateAllPendingSegments()}
+          onRetryFailed={() => generateAllPendingSegments(true)}
+          onStopBatch={() => { stopBatch.current = true; setBatchProgress("当前段结束后停止。"); }}
+          failures={segmentFailures}
+          batchProgress={batchProgress}
+          locked={busy || changingProject}
           onMergeAll={mergeAllSegments}
         />
       )}

@@ -1,12 +1,13 @@
 import "server-only";
-import { and, inArray, isNotNull, lt, sql } from "drizzle-orm";
+import { and, eq, inArray, isNotNull, lt, sql } from "drizzle-orm";
 import { mkdir, readdir, stat, writeFile } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import { strFromU8, strToU8, unzip, zip } from "fflate";
 import { db } from "@/lib/db";
 import { consentRecords, generations, projects, voiceAssets } from "@/lib/db/schema";
 import { DATA_ROOT, deleteDataFile, readDataFile, resolveDataPath } from "@/lib/storage";
-import { isSafeBackupPath } from "@/lib/workspace-rules";
+import { parseGenerationInput } from "@/lib/generation-input";
+import { relinkBackupSegments, isSafeBackupPath } from "@/lib/workspace-rules";
 
 type BackupManifest = { version: 1; createdAt: number; tables: { projects: Array<typeof projects.$inferSelect>; voices: Array<typeof voiceAssets.$inferSelect>; generations: Array<typeof generations.$inferSelect>; consents: Array<typeof consentRecords.$inferSelect> }; files: string[] };
 
@@ -87,7 +88,11 @@ export async function restoreBackup(bytes: Uint8Array) {
   const isAndroidManifest = typeof parsedManifest.schemaVersion === "number" && parsedManifest.schemaVersion >= 2 && (Array.isArray(parsedManifest.projects) || Array.isArray(parsedManifest.voices) || Array.isArray(parsedManifest.generations));
   if (!isWebManifest && !isAndroidManifest) throw new Error("不支持的备份版本");
 
-  const idMap = new Map<string, string>(); const fileMap = new Map<string, string>(); const writtenFiles: string[] = []; const stamp = Date.now();
+  const restoredAudio = new Map<string, string>();
+  const projectDrafts: Array<{ id: string; voiceId: string | null; segments: string | null }> = [];
+  const projectIds = new Map<string, string>();
+  const voiceIds = new Map<string, string>();
+  const fileMap = new Map<string, string>(); const writtenFiles: string[] = []; const stamp = Date.now();
   const writeRestoredEntry = async (archiveKey: string, originalPath: string) => {
     if (!isSafeBackupPath(originalPath)) throw new Error("备份文件路径无效");
     const content = entries[archiveKey];
@@ -101,6 +106,15 @@ export async function restoreBackup(bytes: Uint8Array) {
     await writeFile(absolute, content);
     writtenFiles.push(target);
     return target;
+  };
+
+  const relinkProjects = (tx: Parameters<Parameters<typeof db.transaction>[0]>[0]) => {
+    for (const draft of projectDrafts) {
+      tx.update(projects).set({
+        voiceAssetId: draft.voiceId ? voiceIds.get(draft.voiceId) || draft.voiceId : null,
+        segmentsJson: relinkBackupSegments(draft.segments, voiceIds, restoredAudio),
+      }).where(eq(projects.id, draft.id)).run();
+    }
   };
 
   try {
@@ -128,7 +142,8 @@ export async function restoreBackup(bytes: Uint8Array) {
       db.transaction((tx) => {
         for (const item of manifest.projects || []) {
           const id = crypto.randomUUID();
-          if (item.id) idMap.set(item.id, id);
+          if (item.id) projectIds.set(item.id, id);
+          projectDrafts.push({ id, voiceId: item.voiceId || null, segments: item.segmentsJson || null });
           tx.insert(projects).values({
             id,
             title: `${item.title || "移动端项目"} · 恢复`,
@@ -144,7 +159,7 @@ export async function restoreBackup(bytes: Uint8Array) {
         for (const item of manifest.voices || []) {
           if (item.protected) continue;
           const id = crypto.randomUUID();
-          if (item.id) idMap.set(item.id, id);
+          if (item.id) voiceIds.set(item.id, id);
           restoredVoices += 1;
           const kind = item.kind === "clone" ? "clone" : "design";
           const samplePath = item.archiveSamplePath ? fileMap.get(item.archiveSamplePath) || null : null;
@@ -179,21 +194,23 @@ export async function restoreBackup(bytes: Uint8Array) {
           const id = crypto.randomUUID();
           const mode = item.mode === "design" ? "design" : item.mode === "clone" ? "clone" : "preset";
           const format = item.format === "mp3" ? "mp3" : item.format === "pcm16" ? "pcm16" : "wav";
-          const mappedVoiceId = item.voiceId ? idMap.get(item.voiceId) || item.voiceId : null;
+          const mappedVoiceId = item.voiceId ? voiceIds.get(item.voiceId) || item.voiceId : null;
+          const projectId = item.projectId ? projectIds.get(item.projectId) || null : null;
           const inputPayload = mode === "design"
             ? { mode: "design", text: item.text || "", description: item.direction || item.voiceName || "自定义音色", optimizeTextPreview: !item.text, format }
             : mode === "clone"
               ? { mode: "clone", text: item.text || "移动端音频", voiceAssetId: mappedVoiceId || "restored", direction: item.direction || "", format }
               : { mode: "preset", text: item.text || "移动端音频", voice: "mimo_default", direction: item.direction || "", format };
           const audioPath = item.archiveAudioPath ? fileMap.get(item.archiveAudioPath) || null : null;
+          if (item.id && audioPath && item.status === "completed") restoredAudio.set(item.id, id);
           tx.insert(generations).values({
             id,
-            projectId: item.projectId ? idMap.get(item.projectId) || null : null,
+            projectId,
             voiceAssetId: mappedVoiceId,
             mode,
             model: item.model || (mode === "design" ? "mimo-v2.5-tts-voicedesign" : mode === "clone" ? "mimo-v2.5-tts-voiceclone" : "mimo-v2.5-tts"),
             status: item.status === "failed" ? "failed" : item.status === "running" ? "failed" : "completed",
-            inputJson: JSON.stringify(inputPayload),
+            inputJson: JSON.stringify({ ...inputPayload, projectId: projectId || undefined }),
             audioPath,
             format,
             usageJson: item.usage || null,
@@ -206,6 +223,7 @@ export async function restoreBackup(bytes: Uint8Array) {
             createdAt: item.createdAt || now,
           }).run();
         }
+        relinkProjects(tx);
       });
       return { projects: manifest.projects?.length || 0, voices: restoredVoices, generations: manifest.generations?.length || 0 };
     }
@@ -216,15 +234,34 @@ export async function restoreBackup(bytes: Uint8Array) {
       if (saved) fileMap.set(path, saved);
     }
     db.transaction((tx) => {
-      for (const item of manifest.tables.projects || []) { const id = crypto.randomUUID(); idMap.set(item.id, id); tx.insert(projects).values({ ...item, id, title: `${item.title} · 恢复`, createdAt: item.createdAt || now, updatedAt: now }).run(); }
+      for (const item of manifest.tables.projects || []) { const id = crypto.randomUUID(); projectIds.set(item.id, id); projectDrafts.push({ id, voiceId: item.voiceAssetId, segments: item.segmentsJson }); tx.insert(projects).values({ ...item, id, title: `${item.title} · 恢复`, createdAt: item.createdAt || now, updatedAt: now }).run(); }
       for (const item of manifest.tables.voices || []) {
         if (item.protected) continue;
-        const id = crypto.randomUUID(); idMap.set(item.id, id); tx.insert(voiceAssets).values({ ...item, id, name: `${item.name} · 恢复`, samplePath: item.samplePath ? fileMap.get(item.samplePath) || null : null, previewAudioPath: item.previewAudioPath ? fileMap.get(item.previewAudioPath) || null : null, protected: false, origin: "user", createdAt: item.createdAt || now, updatedAt: now }).run();
+        const id = crypto.randomUUID(); voiceIds.set(item.id, id); tx.insert(voiceAssets).values({ ...item, id, name: `${item.name} · 恢复`, samplePath: item.samplePath ? fileMap.get(item.samplePath) || null : null, previewAudioPath: item.previewAudioPath ? fileMap.get(item.previewAudioPath) || null : null, protected: false, origin: "user", createdAt: item.createdAt || now, updatedAt: now }).run();
       }
-      for (const item of manifest.tables.generations || []) { const id = crypto.randomUUID(); idMap.set(item.id, id); tx.insert(generations).values({ ...item, id, projectId: item.projectId ? idMap.get(item.projectId) || null : null, voiceAssetId: item.voiceAssetId ? idMap.get(item.voiceAssetId) || item.voiceAssetId : null, audioPath: item.audioPath ? fileMap.get(item.audioPath) || null : null, createdAt: item.createdAt || now }).run(); }
-      for (const item of manifest.tables.consents || []) { const voiceAssetId = idMap.get(item.voiceAssetId); if (voiceAssetId) tx.insert(consentRecords).values({ ...item, id: crypto.randomUUID(), voiceAssetId, confirmedAt: item.confirmedAt || now }).run(); }
+      for (const item of manifest.tables.generations || []) {
+        const id = crypto.randomUUID();
+        const projectId = item.projectId ? projectIds.get(item.projectId) || null : null;
+        const voiceAssetId = item.voiceAssetId ? voiceIds.get(item.voiceAssetId) || item.voiceAssetId : null;
+        const audioPath = item.audioPath ? fileMap.get(item.audioPath) || null : null;
+        if (audioPath && item.status === "completed") restoredAudio.set(item.id, id);
+        const input = parseGenerationInput(item.inputJson);
+        const snapshot = item.voiceSnapshotJson ? JSON.parse(item.voiceSnapshotJson) : null;
+        tx.insert(generations).values({
+          ...item, id, projectId, voiceAssetId, audioPath,
+          inputJson: JSON.stringify({
+            ...input,
+            projectId: projectId || undefined,
+            ...(input.mode === "clone" && voiceAssetId ? { voiceAssetId } : {}),
+          }),
+          voiceSnapshotJson: snapshot ? JSON.stringify({ ...snapshot, id: voiceAssetId || snapshot.id }) : null,
+          createdAt: item.createdAt || now,
+        }).run();
+      }
+      relinkProjects(tx);
+      for (const item of manifest.tables.consents || []) { const voiceAssetId = voiceIds.get(item.voiceAssetId); if (voiceAssetId) tx.insert(consentRecords).values({ ...item, id: crypto.randomUUID(), voiceAssetId, confirmedAt: item.confirmedAt || now }).run(); }
     });
-    return { projects: manifest.tables.projects?.length || 0, voices: [...idMap.keys()].filter((id) => manifest.tables.voices?.some((v) => v.id === id)).length, generations: manifest.tables.generations?.length || 0 };
+    return { projects: manifest.tables.projects?.length || 0, voices: voiceIds.size, generations: manifest.tables.generations?.length || 0 };
   } catch (error) {
     await Promise.all(writtenFiles.map((file) => deleteDataFile(file).catch(() => undefined)));
     throw error;

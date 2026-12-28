@@ -70,6 +70,7 @@ export type StreamEvent =
 
 export type ScriptSegment = {
   id: string;
+  role?: string;
   voiceAssetId: string;
   direction: string;
   text: string;

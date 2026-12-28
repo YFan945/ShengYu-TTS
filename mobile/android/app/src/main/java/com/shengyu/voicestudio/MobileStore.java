@@ -147,10 +147,74 @@ final class MobileStore extends SQLiteOpenHelper {
     }
 
     void importJson(JSONObject root) throws Exception {
-        Map<String,String> projectIds=new HashMap<>(),voiceIds=new HashMap<>();
-        JSONArray projects=root.optJSONArray("projects");if(projects!=null)for(int i=0;i<projects.length();i++){JSONObject o=projects.getJSONObject(i);String old=o.optString("id");Project p=new Project();p.id=uniqueId("projects",old);projectIds.put(old,p.id);p.title=o.optString("title","第一段声音");p.script=o.optString("script");p.defaultMode=o.optString("defaultMode","preset");p.voiceId=o.optString("voiceId",o.optString("voiceAssetId"));p.direction=o.optString("direction");p.segmentsJson=o.optString("segmentsJson");p.updatedAt=o.optLong("updatedAt",System.currentTimeMillis());saveProject(p);}
-        JSONArray voices=root.optJSONArray("voices");if(voices!=null)for(int i=0;i<voices.length();i++){Voice v=voiceFromJson(voices.getJSONObject(i));String old=v.id;v.id=uniqueId("voices",old);voiceIds.put(old,v.id);saveVoice(v);}
-        JSONArray generations=root.optJSONArray("generations");if(generations!=null)for(int i=0;i<generations.length();i++){Generation g=generationFromJson(generations.getJSONObject(i));g.id=uniqueId("generations",g.id);if(projectIds.containsKey(g.projectId))g.projectId=projectIds.get(g.projectId);if(voiceIds.containsKey(g.voiceId))g.voiceId=voiceIds.get(g.voiceId);addGeneration(g);}
+        Map<String, String> projectIds = new HashMap<>(), voiceIds = new HashMap<>();
+        Map<String, Generation> restoredAudio = new HashMap<>();
+        List<Project> drafts = new ArrayList<>();
+        SQLiteDatabase db = getWritableDatabase();
+        db.beginTransaction();
+        try {
+            JSONArray projects = root.optJSONArray("projects");
+            if (projects != null) for (int i = 0; i < projects.length(); i++) {
+                JSONObject item = projects.getJSONObject(i);
+                String oldId = item.optString("id");
+                Project draft = new Project();
+                draft.id = uniqueId("projects", oldId);
+                projectIds.put(oldId, draft.id);
+                draft.title = item.optString("title", "第一段声音");
+                draft.script = item.optString("script");
+                draft.defaultMode = item.optString("defaultMode", "preset");
+                draft.voiceId = item.optString("voiceId", item.optString("voiceAssetId"));
+                draft.direction = item.optString("direction");
+                draft.segmentsJson = item.optString("segmentsJson");
+                draft.updatedAt = item.optLong("updatedAt", System.currentTimeMillis());
+                saveProject(draft);
+                drafts.add(draft);
+            }
+            JSONArray voices = root.optJSONArray("voices");
+            if (voices != null) for (int i = 0; i < voices.length(); i++) {
+                Voice voice = voiceFromJson(voices.getJSONObject(i));
+                if (voice.protectedVoice) continue;
+                String oldId = voice.id;
+                voice.id = uniqueId("voices", oldId);
+                voiceIds.put(oldId, voice.id);
+                saveVoice(voice);
+            }
+            JSONArray generations = root.optJSONArray("generations");
+            if (generations != null) for (int i = 0; i < generations.length(); i++) {
+                Generation generation = generationFromJson(generations.getJSONObject(i));
+                String oldId = generation.id;
+                generation.id = uniqueId("generations", oldId);
+                generation.projectId = projectIds.getOrDefault(generation.projectId, "");
+                generation.voiceId = voiceIds.getOrDefault(generation.voiceId, generation.voiceId);
+                if ("completed".equals(generation.status) && !generation.uri.isEmpty()) restoredAudio.put(oldId, generation);
+                addGeneration(generation);
+            }
+            for (Project draft : drafts) {
+                draft.voiceId = voiceIds.getOrDefault(draft.voiceId, draft.voiceId);
+                draft.segmentsJson = relinkSegments(draft.segmentsJson, voiceIds, restoredAudio);
+                saveProject(draft);
+            }
+            db.setTransactionSuccessful();
+        } finally {
+            db.endTransaction();
+        }
+    }
+
+    private String relinkSegments(String raw, Map<String, String> voiceIds, Map<String, Generation> audio) throws Exception {
+        if (raw.isEmpty() || "null".equals(raw)) return "";
+        JSONArray input;
+        try { input = new JSONArray(raw); } catch (org.json.JSONException ignored) { return ""; }
+        for (int i = 0; i < input.length(); i++) {
+            JSONObject segment = input.optJSONObject(i);
+            if (segment == null) continue;
+            String voice = segment.optString("voiceAssetId");
+            segment.put("voiceAssetId", voiceIds.getOrDefault(voice, voice));
+            Generation generation = audio.get(segment.optString("generationId"));
+            segment.put("generationId", generation == null ? "" : generation.id);
+            segment.put("audioUri", generation == null ? "" : generation.uri);
+            segment.remove("audioUrl");
+        }
+        return input.toString();
     }
 
     private String uniqueId(String table,String requested){String id=requested.isEmpty()?UUID.randomUUID().toString():requested;try(Cursor c=getReadableDatabase().rawQuery("SELECT 1 FROM "+table+" WHERE id=?",new String[]{id})){return c.moveToFirst()?UUID.randomUUID().toString():id;}}

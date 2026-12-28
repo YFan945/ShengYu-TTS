@@ -2,15 +2,20 @@ import { NextResponse } from "next/server";
 import { z } from "zod";
 import { createGeneration, getGeneration, toGenerationDto, updateGeneration } from "@/lib/generation-store";
 import { readDataFile, saveGeneratedAudio, wavDurationMs } from "@/lib/storage";
-import { concatWavBuffers } from "@/lib/wav-merge";
+import { mixWavSegments } from "@/lib/wav-merge";
+import { encodeWavAsMp3 } from "@/lib/mp3-encode";
+import { buildSrt } from "@/lib/subtitles";
+import { buildContentDisposition, sanitizeFilenameSegment } from "@/lib/audio-filename";
 
 export const runtime = "nodejs";
 
 const mergeSchema = z.object({
   projectId: z.string().min(1).optional(),
   title: z.string().trim().max(120).optional(),
+  format: z.enum(["wav", "mp3", "srt"]).default("wav"),
   segments: z.array(z.object({
     generationId: z.string().min(1),
+    text: z.string().trim().max(16000).optional(),
     pauseMs: z.number().int().min(0).max(5000).default(300),
   })).min(2, "至少需要 2 段已完成的音频才能拼接").max(100, "单次最多拼接 100 段音频"),
 });
@@ -22,6 +27,7 @@ export async function POST(request: Request) {
   }
 
   const startedAt = Date.now();
+  const format = parsed.data.format;
   const items: Array<{ bytes: Buffer; pauseMs: number }> = [];
   const texts: string[] = [];
   const voiceNames = new Set<string>();
@@ -29,21 +35,32 @@ export async function POST(request: Request) {
   for (let i = 0; i < parsed.data.segments.length; i += 1) {
     const seg = parsed.data.segments[i];
     const row = await getGeneration(seg.generationId);
-    if (!row || row.status !== "completed" || !row.audioPath) {
+    if (!row || row.status !== "completed" || !row.audioPath || (parsed.data.projectId && row.projectId !== parsed.data.projectId)) {
       return NextResponse.json({ error: `第 ${i + 1} 段尚未完成生成或音频已缺失` }, { status: 400 });
     }
     if (row.audioPath.endsWith(".mp3")) {
       return NextResponse.json({ error: `第 ${i + 1} 段为 MP3 格式，多段拼接仅支持 WAV 片段` }, { status: 400 });
     }
     const dto = toGenerationDto(row);
-    const bytes = await readDataFile(row.audioPath);
+    const bytes = await readDataFile(row.audioPath).catch(() => null);
+    if (!bytes) return NextResponse.json({ error: "第 " + (i + 1) + " 段音频文件已缺失，请重新生成该段" }, { status: 400 });
     items.push({ bytes, pauseMs: seg.pauseMs });
-    if (dto.input.text) texts.push(dto.input.text);
+    texts.push(seg.text ?? dto.input.text);
     if (dto.voiceSnapshot?.name) voiceNames.add(dto.voiceSnapshot.name);
   }
 
   try {
-    const merged = concatWavBuffers(items, 24000);
+    const { wav, timeline } = mixWavSegments(items, 24000);
+    if (format === "srt") {
+      const filename = (sanitizeFilenameSegment(parsed.data.title || "", 100) || "声屿字幕") + ".srt";
+      return new Response(buildSrt(timeline.map((cue, index) => ({ ...cue, text: texts[index] }))), {
+        headers: {
+          "Content-Type": "application/x-subrip; charset=utf-8",
+          "Content-Disposition": buildContentDisposition(filename, true),
+        },
+      });
+    }
+    const merged = format === "mp3" ? encodeWavAsMp3(wav) : wav;
     const id = crypto.randomUUID();
     const combinedText = texts.join("\n\n").slice(0, 16000) || "多段拼接音频";
     const summaryVoices = [...voiceNames].slice(0, 3).join(" / ");
@@ -61,10 +78,10 @@ export async function POST(request: Request) {
         voice: "mimo_default",
         text: combinedText,
         direction: `多段脚本拼接：共 ${items.length} 段`,
-        format: "wav",
+        format,
       },
       "mimo-v2.5-tts-merge",
-      "wav",
+      format,
       undefined,
       {
         id: "merged",
@@ -75,11 +92,11 @@ export async function POST(request: Request) {
       },
     );
 
-    const audioPath = await saveGeneratedAudio(id, merged, "wav");
+    const audioPath = await saveGeneratedAudio(id, merged, format);
     await updateGeneration(id, {
       status: "completed",
       audioPath,
-      durationMs: wavDurationMs(merged),
+      durationMs: wavDurationMs(wav),
       elapsedMs: Date.now() - startedAt,
     });
     const saved = await getGeneration(id);

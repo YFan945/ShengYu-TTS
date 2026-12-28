@@ -159,6 +159,7 @@ final class WorkspaceArchive {
             if (generations != null) {
                 for (int i = 0; i < generations.length(); i++) {
                     JSONObject item = generations.getJSONObject(i);
+                    item.put("uri", "");
                     String path = item.optString("archiveAudioPath");
                     if (path.isEmpty()) continue;
                     File audio = resolved(staging, path);

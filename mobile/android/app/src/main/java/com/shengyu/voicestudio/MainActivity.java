@@ -81,6 +81,8 @@ public class MainActivity extends Activity {
     private static final int IMPORT_BACKUP_REQUEST = 44;
     private static final int RECORD_AUDIO_REQUEST = 45;
     private static final int EXPORT_AUDIO_REQUEST = 46;
+    private static final int EXPORT_SUBTITLES_REQUEST = 48;
+    private byte[] pendingSubtitles;
     private static final int EXPORT_SELECTED_ZIP_REQUEST = 47;
     private static final String DEFAULT_BASE = "https://api.xiaomimimo.com/v1";
     private static final int MAX_CLONE_BASE64_BYTES = 10 * 1024 * 1024;
@@ -96,6 +98,7 @@ public class MainActivity extends Activity {
     private static final int[] PAUSE_OPTIONS = {0, 200, 300, 500, 800, 1200};
 
     private static final class ScriptSegment {
+        String role = "", error = "";
         String id = "", voiceAssetId = "", direction = "", text = "", generationId = "", audioUri = "";
         int pauseMs = 300;
     }
@@ -174,6 +177,9 @@ public class MainActivity extends Activity {
     private TextView segmentsEmpty;
     private Spinner segmentsPauseSpinner;
     private Button segmentsSplitButton, segmentsAddButton, segmentsGenerateAllButton, segmentsMergeButton;
+    private Button segmentsImportButton, segmentsRetryButton;
+    private TextView segmentsStatus;
+    private boolean segmentTaskActive, segmentBatchActive, stopSegmentBatch, applyingProject;
     private final List<ScriptSegment> scriptSegments = new ArrayList<>();
     private int defaultSegmentPauseMs = 300;
     private View playerBar;
@@ -336,6 +342,9 @@ public class MainActivity extends Activity {
         segmentsAddButton = findViewById(R.id.segments_add_button);
         segmentsGenerateAllButton = findViewById(R.id.segments_generate_all_button);
         segmentsMergeButton = findViewById(R.id.segments_merge_button);
+        segmentsImportButton = findViewById(R.id.segments_import_button);
+        segmentsRetryButton = findViewById(R.id.segments_retry_button);
+        segmentsStatus = findViewById(R.id.segments_status);
         directorPresetsScroll = findViewById(R.id.director_presets_scroll);
         directorPresetsContainer = findViewById(R.id.director_presets_container);
         playerBar = findViewById(R.id.player_bar);
@@ -535,8 +544,16 @@ public class MainActivity extends Activity {
         });
         segmentsSplitButton.setOnClickListener(view->splitScriptToSegments());
         segmentsAddButton.setOnClickListener(view->addScriptSegment());
-        segmentsGenerateAllButton.setOnClickListener(view->generateAllPendingSegments());
-        segmentsMergeButton.setOnClickListener(view->mergeAllSegments());
+        segmentsImportButton.setOnClickListener(view -> importDialogue());
+        segmentsGenerateAllButton.setOnClickListener(view -> {
+            if (segmentBatchActive) {
+                stopSegmentBatch = true;
+                segmentsGenerateAllButton.setEnabled(false);
+                setStatus("当前段结束后停止。", false);
+            } else generateAllPendingSegments(false);
+        });
+        segmentsRetryButton.setOnClickListener(view -> generateAllPendingSegments(true));
+        segmentsMergeButton.setOnClickListener(view -> chooseSegmentExport());
 
         // 导演指令预设模板
         for (String[] preset : DIRECTOR_PRESETS) {
@@ -748,6 +765,7 @@ public class MainActivity extends Activity {
 
     private void applyCurrentProjectToViews() {
         if (currentProject == null) return;
+        applyingProject = true;
         projectTitleInput.setText(currentProject.title);
         textInput.setText(currentProject.script);
         directionInput.setText(currentProject.direction);
@@ -760,6 +778,7 @@ public class MainActivity extends Activity {
                     ScriptSegment s = new ScriptSegment();
                     s.id = o.optString("id", java.util.UUID.randomUUID().toString());
                     s.voiceAssetId = o.optString("voiceAssetId");
+                    s.role = o.optString("role");
                     s.direction = o.optString("direction");
                     s.text = o.optString("text");
                     s.pauseMs = o.optInt("pauseMs", defaultSegmentPauseMs);
@@ -773,6 +792,9 @@ public class MainActivity extends Activity {
         else if ("clone".equals(currentProject.defaultMode)) modeGroup.check(R.id.mode_clone);
         else modeGroup.check(R.id.mode_preset);
         if (!currentProject.voiceId.isEmpty()) refreshStudioVoices(currentProject.voiceId);
+        applyingProject = false;
+        scriptModeGroup.check(scriptSegments.isEmpty() ? R.id.script_mode_single : R.id.script_mode_segments);
+        updateScriptModeVisibility();
         renderScriptSegments();
         loadRecentVersions();
     }
@@ -781,8 +803,6 @@ public class MainActivity extends Activity {
         if (pendingProjectSave != null) { handler.removeCallbacks(pendingProjectSave); pendingProjectSave.run(); }
         currentProject = target;
         applyCurrentProjectToViews();
-        scriptModeGroup.check(scriptSegments.isEmpty() ? R.id.script_mode_single : R.id.script_mode_segments);
-        updateScriptModeVisibility();
         setStatus("已切换到项目“" + target.title + "”。", false);
     }
 
@@ -799,8 +819,6 @@ public class MainActivity extends Activity {
         currentProject = next;
         refreshProjectSpinner();
         applyCurrentProjectToViews();
-        scriptModeGroup.check(R.id.script_mode_single);
-        updateScriptModeVisibility();
         setStatus("已新建项目“" + next.title + "”。", false);
     }
 
@@ -811,6 +829,10 @@ public class MainActivity extends Activity {
             .setMessage("草稿与分段编排会被移除，已生成的历史音频不受影响。")
             .setNegativeButton("取消", null)
             .setPositiveButton("删除项目", (d, w) -> {
+                if (pendingProjectSave != null) {
+                    handler.removeCallbacks(pendingProjectSave);
+                    pendingProjectSave = null;
+                }
                 mobileStore.deleteProject(currentProject.id);
                 allProjects = mobileStore.listProjects();
                 currentProject = allProjects.isEmpty() ? mobileStore.getOrCreateProject() : allProjects.get(0);
@@ -827,6 +849,7 @@ public class MainActivity extends Activity {
             try {
                 arr.put(new JSONObject()
                     .put("id", s.id)
+                    .put("role", s.role)
                     .put("voiceAssetId", s.voiceAssetId)
                     .put("direction", s.direction)
                     .put("text", s.text)
@@ -839,9 +862,10 @@ public class MainActivity extends Activity {
     }
 
     private void scheduleProjectSave(){
-        if(currentProject==null)return;
+        if(currentProject==null || applyingProject)return;
         if(pendingProjectSave!=null)handler.removeCallbacks(pendingProjectSave);
         pendingProjectSave=()->{
+            pendingProjectSave = null;
             currentProject.title=projectTitleInput.getText().toString().trim();
             if(currentProject.title.isEmpty())currentProject.title="第一段声音";
             currentProject.script=textInput.getText().toString();
@@ -920,16 +944,120 @@ public class MainActivity extends Activity {
         scheduleProjectSave();
     }
 
+    private void importDialogue() {
+        EditText input = new EditText(this);
+        input.setHint("旁白：雨停了。\n角色甲：我们走吧。");
+        input.setMinLines(3);
+        new AlertDialog.Builder(this).setTitle("导入对白").setView(input)
+            .setNegativeButton("取消", null).setPositiveButton("追加到脚本", (dialog, button) -> {
+                java.util.regex.Pattern linePattern = java.util.regex.Pattern.compile("^([^:：]{1,24})[:：]\\s*(.+)$");
+                Map<String, ScriptSegment> templates = new java.util.LinkedHashMap<>();
+                for (ScriptSegment segment : scriptSegments) if (!segment.role.isEmpty()) templates.putIfAbsent(segment.role, segment);
+                for (String raw : input.getText().toString().split("\\r?\\n")) {
+                    String line = raw.trim();
+                    if (line.isEmpty()) continue;
+                    ScriptSegment segment = new ScriptSegment();
+                    segment.id = java.util.UUID.randomUUID().toString();
+                    segment.pauseMs = defaultSegmentPauseMs;
+                    segment.voiceAssetId = selectedVoiceOption == null ? "" : selectedVoiceOption.id;
+                    segment.direction = directionInput.getText().toString();
+                    segment.text = line;
+                    java.util.regex.Matcher match = linePattern.matcher(line);
+                    if (match.matches() && !match.group(2).startsWith("//")) {
+                        segment.role = match.group(1).trim();
+                        segment.text = match.group(2).trim();
+                        ScriptSegment template = templates.get(segment.role);
+                        if (template != null) {
+                            segment.voiceAssetId = template.voiceAssetId;
+                            segment.direction = template.direction;
+                        }
+                    }
+                    scriptSegments.add(segment);
+                }
+                renderScriptSegments();
+                scheduleProjectSave();
+            }).show();
+    }
+
+    private void editRole(ScriptSegment template, List<VoiceCatalog.VoiceOption> voices) {
+        LinearLayout editor = new LinearLayout(this);
+        editor.setOrientation(LinearLayout.VERTICAL);
+        Spinner voice = new Spinner(this);
+        voice.setAdapter(new ArrayAdapter<>(this, android.R.layout.simple_spinner_dropdown_item, VoiceCatalog.labels(voices)));
+        for (int i = 0; i < voices.size(); i++) if (voices.get(i).id.equals(template.voiceAssetId)) voice.setSelection(i);
+        EditText direction = new EditText(this);
+        direction.setHint("角色导演指令");
+        direction.setText(template.direction);
+        editor.addView(voice);
+        editor.addView(direction);
+        new AlertDialog.Builder(this).setTitle(template.role + " · 角色模板").setView(editor)
+            .setNegativeButton("取消", null).setPositiveButton("应用到此角色", (dialog, button) -> {
+                int index = voice.getSelectedItemPosition();
+                if (index < 0) return;
+                String voiceId = voices.get(index).id;
+                String instruction = direction.getText().toString();
+                for (ScriptSegment segment : scriptSegments) {
+                    if (template.role.equals(segment.role) &&
+                        (!voiceId.equals(segment.voiceAssetId) || !instruction.equals(segment.direction))) {
+                        segment.voiceAssetId = voiceId;
+                        segment.direction = instruction;
+                        invalidateSegment(segment);
+                    }
+                }
+                renderScriptSegments();
+                scheduleProjectSave();
+            }).show();
+    }
+
+    private void invalidateSegment(ScriptSegment segment) {
+        segment.generationId = "";
+        segment.audioUri = "";
+        segment.error = "";
+    }
+
     private void renderScriptSegments() {
         if (segmentsContainer == null) return;
         segmentsContainer.removeAllViews();
-        int ready = 0;
-        for (ScriptSegment seg : scriptSegments) if (!seg.audioUri.isEmpty()) ready++;
-        segmentsMergeButton.setText(getString(R.string.segments_merge) + " (" + ready + "/" + scriptSegments.size() + ")");
-        segmentsMergeButton.setEnabled(ready >= 2);
+        List<String> missing = new ArrayList<>();
+        int pending = 0, failed = 0;
+        for (int i = 0; i < scriptSegments.size(); i++) {
+            ScriptSegment segment = scriptSegments.get(i);
+            if (segment.audioUri.isEmpty()) {
+                missing.add(Integer.toString(i + 1));
+                if (!segment.text.trim().isEmpty()) pending++;
+            }
+            if (!segment.error.isEmpty()) failed++;
+        }
+        boolean locked = segmentTaskActive || segmentBatchActive;
+        segmentsSplitButton.setEnabled(!locked);
+        segmentsAddButton.setEnabled(!locked);
+        segmentsImportButton.setEnabled(!locked);
+        segmentsPauseSpinner.setEnabled(!locked);
+        projectSpinner.setEnabled(!locked);
+        projectNewButton.setEnabled(!locked);
+        projectDeleteButton.setEnabled(!locked && allProjects.size() > 1);
+        segmentsGenerateAllButton.setText(segmentBatchActive ? "停止剩余任务" : "生成未完成（" + pending + "）");
+        segmentsGenerateAllButton.setEnabled(segmentBatchActive ? !stopSegmentBatch : !locked && pending > 0);
+        segmentsRetryButton.setVisibility(failed > 0 ? View.VISIBLE : View.GONE);
+        segmentsRetryButton.setEnabled(!locked);
+        segmentsRetryButton.setText("重试失败段（" + failed + "）");
+        segmentsMergeButton.setText("拼接与导出");
+        segmentsMergeButton.setEnabled(!locked && missing.isEmpty() && scriptSegments.size() >= 2 && scriptSegments.size() <= 100);
+        segmentsStatus.setText(!missing.isEmpty() ? "导出前请完成第 " + String.join("、", missing) + " 段。"
+            : scriptSegments.size() > 100 ? "一次最多导出 100 段。" : "");
         segmentsEmpty.setVisibility(scriptSegments.isEmpty() ? View.VISIBLE : View.GONE);
         List<VoiceCatalog.VoiceOption> voices = allVoiceOptions.isEmpty() ? VoiceCatalog.all(mobileStore, getPreferencesStore()) : allVoiceOptions;
         String[] voiceLabels = VoiceCatalog.labels(voices);
+        java.util.Set<String> shownRoles = new java.util.HashSet<>();
+        for (ScriptSegment segment : scriptSegments) {
+            if (segment.role.isEmpty() || !shownRoles.add(segment.role)) continue;
+            Button role = new Button(this);
+            role.setText("角色模板 · " + segment.role);
+            role.setAllCaps(false);
+            role.setEnabled(!locked);
+            role.setOnClickListener(view -> editRole(segment, voices));
+            segmentsContainer.addView(role);
+        }
 
         for (int index = 0; index < scriptSegments.size(); index++) {
             final int pos = index;
@@ -947,32 +1075,36 @@ public class MainActivity extends Activity {
             header.setOrientation(LinearLayout.HORIZONTAL);
             header.setGravity(android.view.Gravity.CENTER_VERTICAL);
             TextView badge = new TextView(this);
-            badge.setText("#" + (index + 1));
+            badge.setText("#" + (index + 1) + (seg.role.isEmpty() ? "" : " · " + seg.role));
             badge.setTextColor(themePrimaryColor());
             badge.setTextSize(13);
             badge.setTypeface(null, android.graphics.Typeface.BOLD);
             header.addView(badge);
 
             Spinner voicePick = new Spinner(this);
-            voicePick.setAdapter(new ArrayAdapter<>(this, android.R.layout.simple_spinner_dropdown_item, voiceLabels));
+            String[] labelsWithPlaceholder = new String[voiceLabels.length + 1];
+            labelsWithPlaceholder[0] = "请选择音色";
+            System.arraycopy(voiceLabels, 0, labelsWithPlaceholder, 1, voiceLabels.length);
+            voicePick.setAdapter(new ArrayAdapter<>(this, android.R.layout.simple_spinner_dropdown_item, labelsWithPlaceholder));
             int selVoice = 0;
-            for (int v = 0; v < voices.size(); v++) if (voices.get(v).id.equals(seg.voiceAssetId)) { selVoice = v; break; }
+            for (int v = 0; v < voices.size(); v++) if (voices.get(v).id.equals(seg.voiceAssetId)) { selVoice = v + 1; break; }
             voicePick.setSelection(selVoice);
+            voicePick.setEnabled(!locked);
             voicePick.setOnItemSelectedListener(new android.widget.AdapterView.OnItemSelectedListener() {
                 @Override public void onItemSelected(android.widget.AdapterView<?> p, View v, int i, long id) {
-                    if (i >= 0 && i < voices.size() && !voices.get(i).id.equals(seg.voiceAssetId)) {
-                        seg.voiceAssetId = voices.get(i).id; seg.generationId = ""; seg.audioUri = ""; scheduleProjectSave();
+                    if (!locked && i > 0 && i <= voices.size() && !voices.get(i - 1).id.equals(seg.voiceAssetId)) {
+                        seg.voiceAssetId = voices.get(i - 1).id; invalidateSegment(seg); scheduleProjectSave();
                     }
                 }
                 @Override public void onNothingSelected(android.widget.AdapterView<?> p) {}
             });
             header.addView(voicePick, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
 
-            Button up = new Button(this); up.setText("↑"); up.setMinWidth(0); up.setPadding(16, 4, 16, 4); up.setEnabled(pos > 0);
+            Button up = new Button(this); up.setText("↑"); up.setMinWidth(0); up.setPadding(16, 4, 16, 4); up.setEnabled(!locked && pos > 0);
             up.setOnClickListener(v -> { ScriptSegment moved = scriptSegments.remove(pos); scriptSegments.add(pos - 1, moved); renderScriptSegments(); scheduleProjectSave(); });
-            Button down = new Button(this); down.setText("↓"); down.setMinWidth(0); down.setPadding(16, 4, 16, 4); down.setEnabled(pos < scriptSegments.size() - 1);
+            Button down = new Button(this); down.setText("↓"); down.setMinWidth(0); down.setPadding(16, 4, 16, 4); down.setEnabled(!locked && pos < scriptSegments.size() - 1);
             down.setOnClickListener(v -> { ScriptSegment moved = scriptSegments.remove(pos); scriptSegments.add(pos + 1, moved); renderScriptSegments(); scheduleProjectSave(); });
-            Button del = new Button(this); del.setText("×"); del.setMinWidth(0); del.setPadding(16, 4, 16, 4); del.setTextColor(getColor(R.color.error));
+            Button del = new Button(this); del.setText("×"); del.setEnabled(!locked); del.setMinWidth(0); del.setPadding(16, 4, 16, 4); del.setTextColor(getColor(R.color.error));
             del.setOnClickListener(v -> { scriptSegments.remove(pos); renderScriptSegments(); scheduleProjectSave(); });
             header.addView(up); header.addView(down); header.addView(del);
             card.addView(header);
@@ -980,21 +1112,23 @@ public class MainActivity extends Activity {
             EditText dirInput = new EditText(this);
             dirInput.setHint("本段导演指令（可选）");
             dirInput.setText(seg.direction);
+            dirInput.setEnabled(!locked);
             dirInput.setTextSize(12);
             dirInput.addTextChangedListener(simpleWatcher(() -> {
                 String val = dirInput.getText().toString();
-                if (!val.equals(seg.direction)) { seg.direction = val; seg.generationId = ""; seg.audioUri = ""; scheduleProjectSave(); }
+                if (!val.equals(seg.direction)) { seg.direction = val; invalidateSegment(seg); scheduleProjectSave(); }
             }));
             card.addView(dirInput, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
 
             EditText bodyInput = new EditText(this);
             bodyInput.setHint("输入第 " + (index + 1) + " 段文本");
             bodyInput.setText(seg.text);
+            bodyInput.setEnabled(!locked);
             bodyInput.setMinLines(2);
             bodyInput.setTextSize(13);
             bodyInput.addTextChangedListener(simpleWatcher(() -> {
                 String val = bodyInput.getText().toString();
-                if (!val.equals(seg.text)) { seg.text = val; seg.generationId = ""; seg.audioUri = ""; scheduleProjectSave(); }
+                if (!val.equals(seg.text)) { seg.text = val; invalidateSegment(seg); scheduleProjectSave(); }
             }));
             card.addView(bodyInput, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
 
@@ -1003,6 +1137,7 @@ public class MainActivity extends Activity {
             Button genBtn = new Button(this);
             genBtn.setText(seg.audioUri.isEmpty() ? "生成本段" : "重新生成");
             genBtn.setAllCaps(false);
+            genBtn.setEnabled(!locked);
             genBtn.setOnClickListener(v -> generateSegmentAsync(seg, null));
             foot.addView(genBtn, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
             if (!seg.audioUri.isEmpty()) {
@@ -1011,6 +1146,12 @@ public class MainActivity extends Activity {
                 playBtn.setAllCaps(false);
                 playBtn.setOnClickListener(v -> startPlayback(Uri.parse(seg.audioUri)));
                 foot.addView(playBtn, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+            }
+            if (!seg.error.isEmpty()) {
+                TextView error = new TextView(this);
+                error.setText(seg.error);
+                error.setTextColor(getColor(R.color.error));
+                card.addView(error);
             }
             card.addView(foot);
             segmentsContainer.addView(card);
@@ -1023,16 +1164,23 @@ public class MainActivity extends Activity {
     }
 
     private void generateSegmentAsync(ScriptSegment seg, Runnable onDone) {
+        if (segmentTaskActive) return;
         VoiceCatalog.VoiceOption voice = findVoiceById(seg.voiceAssetId);
         if (voice == null || seg.text.trim().isEmpty()) {
-            Toast.makeText(this, "请为该段选择音色并填写文本", Toast.LENGTH_SHORT).show();
+            seg.error = "请为该段选择音色并填写文本";
+            renderScriptSegments();
+            setStatus(seg.error, true);
             if (onDone != null) onDone.run();
             return;
         }
         final String key, base;
-        try { key = saveSettings(); base = normalizeBaseUrl(); } catch (Exception e) { setStatus(e.getMessage(), true); if (onDone != null) onDone.run(); return; }
+        try { key = saveSettings(); base = normalizeBaseUrl(); } catch (Exception e) { seg.error = errorMessage(e); renderScriptSegments(); setStatus(seg.error, true); if (onDone != null) onDone.run(); return; }
         final long startedAt = System.currentTimeMillis();
-        setBusy(true, "正在生成分段音频…");
+        final String projectId = currentProject == null ? "" : currentProject.id;
+        segmentTaskActive = true;
+        seg.error = "";
+        renderScriptSegments();
+        setBusy(true, segmentBatchActive ? null : "正在生成分段音频…");
         executor.execute(() -> {
             try {
                 JSONObject payload = buildPayloadForVoice(voice, seg.text.trim(), seg.direction.trim(), "wav");
@@ -1043,7 +1191,7 @@ public class MainActivity extends Activity {
                 Uri saved = saveAudio(audio, "wav", voice.name, seg.text.trim());
                 MobileStore.Generation rec = new MobileStore.Generation();
                 rec.id = java.util.UUID.randomUUID().toString();
-                rec.projectId = currentProject == null ? "" : currentProject.id;
+                rec.projectId = projectId;
                 rec.uri = saved.toString();
                 rec.fileName = displayName(saved);
                 rec.text = seg.text.trim();
@@ -1060,9 +1208,10 @@ public class MainActivity extends Activity {
                 rec.durationMs = audioDuration(saved);
                 rec.createdAt = startedAt;
                 mobileStore.addGeneration(rec);
-                seg.generationId = rec.id;
-                seg.audioUri = saved.toString();
                 runOnUiThread(() -> {
+                    segmentTaskActive = false;
+                    seg.generationId = rec.id;
+                    seg.audioUri = saved.toString();
                     renderScriptSegments();
                     scheduleProjectSave();
                     loadRecentVersions();
@@ -1072,7 +1221,10 @@ public class MainActivity extends Activity {
                 });
             } catch (Exception error) {
                 runOnUiThread(() -> {
-                    setStatus(errorMessage(error), true);
+                    segmentTaskActive = false;
+                    seg.error = errorMessage(error);
+                    renderScriptSegments();
+                    setStatus(seg.error, true);
                     setBusy(false, null);
                     if (onDone != null) onDone.run();
                 });
@@ -1080,68 +1232,110 @@ public class MainActivity extends Activity {
         });
     }
 
-    private void generateAllPendingSegments() {
+    private void generateAllPendingSegments(boolean failedOnly) {
+        if (segmentTaskActive || segmentBatchActive) return;
         List<ScriptSegment> pending = new ArrayList<>();
-        for (ScriptSegment seg : scriptSegments) if (!seg.text.trim().isEmpty() && seg.audioUri.isEmpty()) pending.add(seg);
-        if (pending.isEmpty()) { Toast.makeText(this, "没有待生成的分段", Toast.LENGTH_SHORT).show(); return; }
+        for (ScriptSegment seg : scriptSegments) {
+            if (!seg.text.trim().isEmpty() && (failedOnly ? !seg.error.isEmpty() : seg.audioUri.isEmpty())) pending.add(seg);
+        }
+        if (pending.isEmpty()) return;
+        segmentBatchActive = true;
+        stopSegmentBatch = false;
         runSegmentQueue(pending, 0);
     }
 
     private void runSegmentQueue(List<ScriptSegment> queue, int index) {
-        if (index >= queue.size()) {
-            setStatus("全部分段已处理完毕，可以点击“一键拼接导出”。", false);
+        if (index >= queue.size() || stopSegmentBatch) {
+            int failed = 0;
+            for (int i = 0; i < index; i++) if (!queue.get(i).error.isEmpty()) failed++;
+            segmentBatchActive = false;
+            renderScriptSegments();
+            setStatus("成功 " + (index - failed) + " 段，失败 " + failed + " 段，未处理 " + (queue.size() - index) + " 段。", failed > 0);
             return;
         }
-        generateSegmentAsync(queue.get(index), () -> runSegmentQueue(queue, index + 1));
+        ScriptSegment segment = queue.get(index);
+        setStatus("正在处理 " + (index + 1) + " / " + queue.size() + " · 脚本第 " + (scriptSegments.indexOf(segment) + 1) + " 段", false);
+        generateSegmentAsync(segment, () -> runSegmentQueue(queue, index + 1));
     }
 
-    private void mergeAllSegments() {
+    private void chooseSegmentExport() {
+        new AlertDialog.Builder(this).setTitle("拼接与导出")
+            .setItems(new String[]{"WAV 音频", "MP3 音频", "SRT 字幕"},
+                (dialog, index) -> mergeAllSegments(new String[]{"wav", "mp3", "srt"}[index])).show();
+    }
+
+    private void mergeAllSegments(String format) {
         List<ScriptSegment> ready = new ArrayList<>();
         for (ScriptSegment seg : scriptSegments) if (!seg.audioUri.isEmpty()) ready.add(seg);
-        if (ready.size() < 2) { Toast.makeText(this, "至少需要 2 段已生成的音频才能拼接", Toast.LENGTH_SHORT).show(); return; }
+        if (ready.size() < 2 || ready.size() > 100 || ready.size() != scriptSegments.size() || segmentTaskActive || segmentBatchActive) return;
+        final String projectId = currentProject == null ? "" : currentProject.id;
+        final String title = (currentProject != null && !currentProject.title.isEmpty() ? currentProject.title : "多段拼接") + " · 拼接";
+        segmentTaskActive = true;
+        renderScriptSegments();
         final long startedAt = System.currentTimeMillis();
         setBusy(true, "正在拼接多段音频…");
         executor.execute(() -> {
             try {
                 List<WavMerger.SegmentBytes> parts = new ArrayList<>();
-                StringBuilder combined = new StringBuilder();
-                for (ScriptSegment seg : ready) {
-                    byte[] bytes = readRawUri(Uri.parse(seg.audioUri));
+                List<String> texts = new ArrayList<>();
+                for (int index = 0; index < ready.size(); index++) {
+                    ScriptSegment seg = ready.get(index);
+                    byte[] bytes;
+                    try { bytes = readRawUri(Uri.parse(seg.audioUri)); }
+                    catch (Exception error) { throw new IOException("第 " + (index + 1) + " 段音频文件已缺失，请重新生成该段。", error); }
                     parts.add(new WavMerger.SegmentBytes(bytes, seg.pauseMs));
-                    if (combined.length() > 0) combined.append("\n\n");
-                    combined.append(seg.text.trim());
+                    texts.add(seg.text.trim());
                 }
-                byte[] merged = WavMerger.merge(parts, 24000);
-                String title = (currentProject != null && !currentProject.title.isEmpty() ? currentProject.title : "多段拼接") + "·拼接";
-                Uri saved = saveAudio(merged, "wav", title, combined.toString());
+                WavMerger.Result mixed = WavMerger.merge(parts, 24000);
+                if ("srt".equals(format)) {
+                    byte[] subtitles = mixed.subtitles(texts);
+                    runOnUiThread(() -> {
+                        segmentTaskActive = false;
+                        setBusy(false, null);
+                        renderScriptSegments();
+                        pendingSubtitles = subtitles;
+                        Intent intent = new Intent(Intent.ACTION_CREATE_DOCUMENT);
+                        intent.addCategory(Intent.CATEGORY_OPENABLE);
+                        intent.setType("application/x-subrip");
+                        intent.putExtra(Intent.EXTRA_TITLE, title.replace('/', '_') + ".srt");
+                        startActivityForResult(intent, EXPORT_SUBTITLES_REQUEST);
+                    });
+                    return;
+                }
+                byte[] merged = "mp3".equals(format) ? Mp3Export.encode(mixed.wav, 24000) : mixed.wav;
+                String combined = String.join("\n\n", texts);
+                Uri saved = saveAudio(merged, format, title, combined);
                 MobileStore.Generation rec = new MobileStore.Generation();
                 rec.id = java.util.UUID.randomUUID().toString();
-                rec.projectId = currentProject == null ? "" : currentProject.id;
+                rec.projectId = projectId;
                 rec.uri = saved.toString();
                 rec.fileName = displayName(saved);
-                rec.text = combined.toString();
+                rec.text = combined;
                 rec.direction = "多段脚本拼接：共 " + ready.size() + " 段";
                 rec.voiceId = "merged";
                 rec.voiceName = title;
                 rec.mode = "preset";
                 rec.source = "user";
                 rec.model = "mimo-v2.5-tts-merge";
-                rec.format = "wav";
+                rec.format = format;
                 rec.status = "completed";
                 rec.size = merged.length;
                 rec.elapsedMs = System.currentTimeMillis() - startedAt;
-                rec.durationMs = audioDuration(saved);
+                rec.durationMs = (mixed.wav.length - 44L) * 1000 / 48000;
                 rec.createdAt = startedAt;
                 mobileStore.addGeneration(rec);
                 currentAudioUri = saved;
                 runOnUiThread(() -> {
+                    segmentTaskActive = false;
                     setBusy(false, null);
-                    showResult(saved, "wav", merged.length);
-                    setStatus("已将 " + ready.size() + " 段音频拼接为完整 WAV 并保存。", false);
+                    renderScriptSegments();
+                    showResult(saved, format, merged.length);
+                    setStatus("已将 " + ready.size() + " 段音频拼接为 " + format.toUpperCase(Locale.ROOT) + "。", false);
+                    requestDownload(saved, format, rec.fileName);
                     loadRecentVersions();
                 });
             } catch (Exception error) {
-                runOnUiThread(() -> { setBusy(false, null); setStatus(errorMessage(error), true); });
+                runOnUiThread(() -> { segmentTaskActive = false; setBusy(false, null); renderScriptSegments(); setStatus(errorMessage(error), true); });
             }
         });
     }
@@ -1866,6 +2060,23 @@ public class MainActivity extends Activity {
     @Override
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode == EXPORT_SUBTITLES_REQUEST) {
+            byte[] subtitles = pendingSubtitles;
+            pendingSubtitles = null;
+            if (resultCode == RESULT_OK && data != null && data.getData() != null && subtitles != null) {
+                Uri target = data.getData();
+                executor.execute(() -> {
+                    try (OutputStream output = getContentResolver().openOutputStream(target)) {
+                        if (output == null) throw new IOException("无法写入字幕文件。");
+                        output.write(subtitles);
+                        runOnUiThread(() -> setStatus("SRT 字幕已导出。", false));
+                    } catch (Exception error) {
+                        runOnUiThread(() -> setStatus(errorMessage(error), true));
+                    }
+                });
+            }
+            return;
+        }
         if (resultCode != RESULT_OK || data == null || data.getData() == null) return;
         if(requestCode==EXPORT_AUDIO_REQUEST){Uri source=pendingDownloadUri,target=data.getData();pendingDownloadUri=null;if(source==null)return;executor.execute(()->{try(InputStream input=getContentResolver().openInputStream(source);OutputStream output=getContentResolver().openOutputStream(target)){if(input==null||output==null)throw new IOException("无法读写音频文件。");byte[] buffer=new byte[8192];int count;while((count=input.read(buffer))!=-1)output.write(buffer,0,count);runOnUiThread(()->Toast.makeText(this,"音频已下载",Toast.LENGTH_SHORT).show());}catch(Exception error){runOnUiThread(()->Toast.makeText(this,"下载失败："+errorMessage(error),Toast.LENGTH_LONG).show());}});return;}
         if (requestCode == EXPORT_BACKUP_REQUEST) {

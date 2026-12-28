@@ -14,6 +14,9 @@
 - `mimo-v2.5-tts-voicedesign` 音色描述组合器与 `optimize_text_preview`
 - MP3/WAV 上传或浏览器录音、静音裁剪、文件签名校验与 10 MB Base64 上限
 - 本地 SQLite 项目草稿、统一音色库、生成历史、下载和 A/B 对比
+- 多段脚本支持粘贴“角色：台词”追加对白，为同一角色统一设置音色和导演指令
+- 批量配音显示进度和失败原因，可重试失败段，或在当前段结束后停止剩余任务
+- 所有段落完成后可拼接 WAV、MP3 或导出 SRT；字幕按片段时长和段间停顿计时
 - 历史音色快照、完整详情抽屉、批量操作与七天回收站
 - 本地工作区统计、Windows 目录打开、ZIP 备份、合并恢复和安全清理
 - API 健康检查、两任务并发队列、429/5xx 指数退避与中文错误提示
@@ -61,8 +64,8 @@ npm.cmd run dev
 
 已提供两种 Windows x64 版本：
 
-- `ShengYu-Setup-0.3.0.exe`：安装时可分别选择应用核心代码目录和完整应用数据目录，并可勾选是否添加桌面快捷方式。
-- `ShengYu-Portable-0.3.0.exe`：无需安装，双击即可运行；所有系统层文件名和临时解压路径均使用英文名称。
+- `ShengYu-Setup-0.4.0.exe`：安装时可分别选择应用核心代码目录和完整应用数据目录，并可勾选是否添加桌面快捷方式。
+- `ShengYu-Portable-0.4.0.exe`：无需安装，双击即可运行；所有系统层文件名和临时解压路径均使用英文名称。
 
 桌面应用会在本机启动内置服务，不依赖浏览器，也不要求电脑另外安装 Node.js。安装版会将所选数据位置写入应用安装目录中的 `data-location.txt`，并在启动早期设置 Electron `userData`。数据库、媒体、API 配置、缓存和日志因此都会进入该目录。默认位置为：
 
@@ -91,6 +94,14 @@ npm.cmd run desktop:dist
 产物保存在 `dist-desktop`。打包配置直接复用项目已安装的 Electron 运行时，避免 Windows 在中文路径或安全软件扫描期间锁定下载临时目录。
 
 桌面包会把 Next.js standalone 依赖放在 `resources/server/server_modules`，并由内置 Node.js 通过 `NODE_PATH` 加载。打包后必须使用安装版或便携版做隔离启动测试，不能只依赖项目目录中的 `node_modules`。
+
+### Windows 自动更新
+
+从 v0.4.0 开始，安装版会在启动约 15 秒后检查 [GitHub Releases](https://github.com/YFan945/ShengYu-TTS/releases)，运行期间每 6 小时复查。发现较新的正式版时在后台下载并校验安装包，下载完成后可选择重启安装或稍后处理。也可以从「帮助 → 检查更新」或系统托盘手动检查。更新继续使用原安装目录和应用数据目录。
+
+已安装 v0.3.0 或更早版本的用户需先运行一次 v0.4.0 安装包完成覆盖升级。便携版继续从 Releases 手动下载。
+
+发布 Windows 新版时，更新 `desktop/package.json` 与对应锁文件的版本，运行 `npm.cmd run desktop:dist`，将同一次构建产生的安装包、`latest.yml` 和 `*.exe.blockmap` 附到同版本的公开正式 Release。Git 标签使用 `v<版本号>`，例如 `v0.4.0`。构建命令仅生成本地产物。发布前保持 GitHub 发行附件和版本清单一致。
 
 ## Android 手机应用
 

@@ -19,7 +19,8 @@ export async function PATCH(request: Request, { params }: { params: Promise<{ id
   const { id } = await params;
   const parsed = patchSchema.safeParse(await request.json().catch(() => null));
   if (!parsed.success) return NextResponse.json({ error: "草稿内容无效" }, { status: 400 });
-  await db.update(projects).set({ ...parsed.data, updatedAt: Date.now() }).where(eq(projects.id, id));
+  const updated = await db.update(projects).set({ ...parsed.data, updatedAt: Date.now() }).where(eq(projects.id, id));
+  if (!updated.changes) return NextResponse.json({ error: "项目已不存在，草稿未保存" }, { status: 404 });
   return NextResponse.json({ ok: true });
 }
 

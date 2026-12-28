@@ -4,6 +4,12 @@
 !include "FileFunc.nsh"
 
 Var ShengYuDataDir
+
+!macro ShengYuReadUpdateFlag
+  ${GetParameters} $0
+  ClearErrors
+  ${GetOptions} $0 "--updated" $1
+!macroend
 !ifndef BUILD_UNINSTALLER
 Var ShengYuDataInput
 Var ShengYuBrowseButton
@@ -17,6 +23,11 @@ Var ShengYuDeleteDataRequested
 
 !ifndef BUILD_UNINSTALLER
 Function ShengYuDataPageCreate
+  !insertmacro ShengYuReadUpdateFlag
+  ${IfNot} ${Errors}
+    Abort
+  ${EndIf}
+
   !insertmacro MUI_HEADER_TEXT "选择应用数据位置" "数据库、音频、音色样本、API 配置、缓存和日志都会保存在这里。"
 
   ReadRegStr $ShengYuDataDir HKCU "Software\ShengYu\VoiceStudio" "DataPath"
@@ -101,6 +112,18 @@ FunctionEnd
   Page custom ShengYuDataPageCreate ShengYuDataPageLeave
 !macroend
 
+!macro customInit
+  !insertmacro ShengYuReadUpdateFlag
+  ${IfNot} ${Errors}
+    ClearErrors
+    FileOpen $0 "$INSTDIR\data-location.txt" r
+    ${IfNot} ${Errors}
+      FileRead $0 $ShengYuDataDir
+      FileClose $0
+    ${EndIf}
+  ${EndIf}
+!macroend
+
 !macro customInstall
   ${If} $ShengYuDataDir == ""
     ReadRegStr $ShengYuDataDir HKCU "Software\ShengYu\VoiceStudio" "DataPath"
@@ -121,13 +144,16 @@ FunctionEnd
   FileWrite $0 "ShengYu Voice Studio data root"
   FileClose $0
 
-  ${If} $ShengYuShortcutRequested == ""
-    StrCpy $ShengYuShortcutRequested ${BST_CHECKED}
-  ${EndIf}
-  ${If} $ShengYuShortcutRequested == ${BST_CHECKED}
-    CreateShortCut "$DESKTOP\ShengYu Voice Studio.lnk" "$INSTDIR\${APP_EXECUTABLE_FILENAME}"
-  ${Else}
-    Delete "$DESKTOP\ShengYu Voice Studio.lnk"
+  !insertmacro ShengYuReadUpdateFlag
+  ${If} ${Errors}
+    ${If} $ShengYuShortcutRequested == ""
+      StrCpy $ShengYuShortcutRequested ${BST_CHECKED}
+    ${EndIf}
+    ${If} $ShengYuShortcutRequested == ${BST_CHECKED}
+      CreateShortCut "$DESKTOP\ShengYu Voice Studio.lnk" "$INSTDIR\${APP_EXECUTABLE_FILENAME}"
+    ${Else}
+      Delete "$DESKTOP\ShengYu Voice Studio.lnk"
+    ${EndIf}
   ${EndIf}
 !macroend
 !endif
@@ -174,6 +200,11 @@ FunctionEnd
 !macroend
 
 !macro customUnInstall
+  !insertmacro ShengYuReadUpdateFlag
+  ${IfNot} ${Errors}
+    DeleteRegValue HKCU "Software\ShengYu\VoiceStudio" "DeleteDataOnUninstall"
+    Goto shengyu_uninstall_done
+  ${EndIf}
   Delete "$DESKTOP\ShengYu Voice Studio.lnk"
   Delete "$DESKTOP\声屿.lnk"
   ${If} $ShengYuDataDir == ""
@@ -196,5 +227,6 @@ FunctionEnd
       MessageBox MB_ICONEXCLAMATION|MB_OK "未找到声屿数据目录安全标记，已停止删除数据；应用核心代码仍会正常卸载。"
     data_cleanup_done:
   ${EndIf}
+  shengyu_uninstall_done:
 !macroend
 !endif

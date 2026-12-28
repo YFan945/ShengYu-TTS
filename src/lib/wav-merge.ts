@@ -68,6 +68,10 @@ function resampleLinear(samples: Int16Array, fromRate: number, toRate: number): 
 }
 
 export function concatWavBuffers(items: Array<{ bytes: Buffer; pauseMs?: number }>, targetRate = 24000): Buffer {
+  return mixWavSegments(items, targetRate).wav;
+}
+
+export function mixWavSegments(items: Array<{ bytes: Buffer; pauseMs?: number }>, targetRate = 24000) {
   if (!items.length) throw new Error("请至少选择一段音频进行拼接");
   const parsed = items.map((item) => {
     const wav = parseWavToMonoPcm16(item.bytes);
@@ -86,16 +90,19 @@ export function concatWavBuffers(items: Array<{ bytes: Buffer; pauseMs?: number 
   }
 
   const pcm = Buffer.alloc(totalSamples * 2);
+  const timeline: Array<{ startMs: number; endMs: number }> = [];
   let cursor = 0;
   for (let i = 0; i < parsed.length; i += 1) {
     const { samples, pauseMs } = parsed[i];
+    const startMs = Math.round(cursor * 1000 / targetRate);
     for (let j = 0; j < samples.length; j += 1) {
       pcm.writeInt16LE(samples[j], cursor * 2);
       cursor += 1;
     }
+    timeline.push({ startMs, endMs: Math.round(cursor * 1000 / targetRate) });
     if (i < parsed.length - 1 && pauseMs > 0) {
       cursor += Math.round((targetRate * pauseMs) / 1000);
     }
   }
-  return pcm16ToWav(pcm, targetRate);
+  return { wav: pcm16ToWav(pcm, targetRate), timeline };
 }

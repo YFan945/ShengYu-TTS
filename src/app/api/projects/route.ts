@@ -22,10 +22,10 @@ export async function GET() {
   const project = {
     id: crypto.randomUUID(),
     title: "第一段声音",
-    script: "",
+    script: "雨停以后，城市像刚刚醒来。我们把脚步放慢一点，听见风从树梢经过，也听见自己真正想说的话。",
     defaultMode: "preset",
     voiceAssetId: null,
-    direction: "",
+    direction: "温暖、松弛，像在傍晚的电台里与一位老朋友说话；语速稍慢，句尾自然收住。",
     segmentsJson: null,
     createdAt: now,
     updatedAt: now,

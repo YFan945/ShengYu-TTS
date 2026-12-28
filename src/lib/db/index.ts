@@ -43,18 +43,22 @@ function ensureColumn(table: string, column: string, definition: string) {
   if (!columns.some((item) => item.name === column)) sqlite.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`);
 }
 
-for (const [column, definition] of [
-  ["voice_asset_id", "TEXT"], ["direction", "TEXT NOT NULL DEFAULT ''"], ["segments_json", "TEXT"],
-] as const) ensureColumn("projects", column, definition);
-for (const [column, definition] of [
-  ["origin", "TEXT NOT NULL DEFAULT 'user'"], ["provider_voice_id", "TEXT"],
-  ["language", "TEXT NOT NULL DEFAULT 'zh'"], ["gender", "TEXT NOT NULL DEFAULT 'neutral'"],
-  ["tags_json", "TEXT NOT NULL DEFAULT '[]'"], ["preview_text", "TEXT"], ["preview_audio_path", "TEXT"],
-  ["protected", "INTEGER NOT NULL DEFAULT 0"], ["updated_at", "INTEGER NOT NULL DEFAULT 0"],
-] as const) ensureColumn("voice_assets", column, definition);
-for (const [column, definition] of [
-  ["duration_ms", "INTEGER"], ["voice_snapshot_json", "TEXT"], ["deleted_at", "INTEGER"], ["purge_at", "INTEGER"],
-] as const) ensureColumn("generations", column, definition);
+// Keep schema introspection and ALTER TABLE under the same write lock across workers.
+sqlite.transaction(() => {
+  for (const [column, definition] of [
+    ["voice_asset_id", "TEXT"], ["direction", "TEXT NOT NULL DEFAULT ''"], ["segments_json", "TEXT"],
+  ] as const) ensureColumn("projects", column, definition);
+  for (const [column, definition] of [
+    ["origin", "TEXT NOT NULL DEFAULT 'user'"], ["provider_voice_id", "TEXT"],
+    ["language", "TEXT NOT NULL DEFAULT 'zh'"], ["gender", "TEXT NOT NULL DEFAULT 'neutral'"],
+    ["tags_json", "TEXT NOT NULL DEFAULT '[]'"], ["preview_text", "TEXT"], ["preview_audio_path", "TEXT"],
+    ["protected", "INTEGER NOT NULL DEFAULT 0"], ["updated_at", "INTEGER NOT NULL DEFAULT 0"],
+  ] as const) ensureColumn("voice_assets", column, definition);
+  for (const [column, definition] of [
+    ["duration_ms", "INTEGER"], ["voice_snapshot_json", "TEXT"], ["deleted_at", "INTEGER"], ["purge_at", "INTEGER"],
+  ] as const) ensureColumn("generations", column, definition);
+}).immediate();
+
 sqlite.exec(`
   CREATE INDEX IF NOT EXISTS idx_voice_assets_kind_origin ON voice_assets(kind, origin);
   CREATE INDEX IF NOT EXISTS idx_generations_deleted_created ON generations(deleted_at, created_at DESC);

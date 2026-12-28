@@ -22,7 +22,14 @@ if ($LASTEXITCODE -ne 0) { throw 'Android APK 构建失败。' }
 New-Item -ItemType Directory -Path $outputDir -Force | Out-Null
 Copy-Item -LiteralPath $sourceApk -Destination $targetApk -Force
 $artifact = Get-Item -LiteralPath $targetApk
-$hash = Get-FileHash -LiteralPath $targetApk -Algorithm SHA256
+$apkStream = [System.IO.File]::OpenRead($targetApk)
+$sha256 = [System.Security.Cryptography.SHA256]::Create()
+try {
+    $apkHash = [System.BitConverter]::ToString($sha256.ComputeHash($apkStream)).Replace('-', '')
+} finally {
+    $apkStream.Dispose()
+    $sha256.Dispose()
+}
 Write-Host "APK：$($artifact.FullName)"
 Write-Host "大小：$([math]::Round($artifact.Length / 1MB, 2)) MB"
-Write-Host "SHA256：$($hash.Hash)"
+Write-Host "SHA256：$apkHash"

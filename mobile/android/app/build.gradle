@@ -34,3 +34,7 @@ android {
         targetCompatibility JavaVersion.VERSION_17
     }
 }
+
+dependencies {
+    implementation "de.sciss:jump3r:1.0.5"
+}

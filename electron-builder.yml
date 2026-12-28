@@ -8,6 +8,7 @@ directories:
   output: dist-desktop
 files:
   - main.cjs
+  - updates.cjs
   - package.json
   - build/icon.png
 extraResources:
@@ -15,6 +16,10 @@ extraResources:
     to: server
   - from: .desktop-runtime/runtime
     to: runtime
+publish:
+  provider: github
+  owner: YFan945
+  repo: ShengYu-TTS
 win:
   icon: desktop/build/icon.png
   target:
