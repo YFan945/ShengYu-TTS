@@ -63,7 +63,12 @@ function updateEnvText(source: string, values: Record<string, string>): string {
     return !match || !Object.hasOwn(values, match[1]);
   });
   while (lines.at(-1) === "") lines.pop();
-  for (const [key, value] of Object.entries(values)) lines.push(key + "=" + value);
+  for (const [key, value] of Object.entries(values)) {
+    if (!/^[A-Z0-9_]+$/.test(key) || /[\r\n\0]/.test(value)) {
+      throw new Error("配置值包含非法换行或控制字符");
+    }
+    lines.push(key + "=" + value);
+  }
   return lines.join("\r\n") + "\r\n";
 }
 

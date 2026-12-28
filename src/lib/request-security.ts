@@ -17,23 +17,37 @@ function requestAuthority(request: Request): URL | null {
   }
 }
 
+function isMatchingOrigin(originHeader: string, authority: URL): boolean {
+  try {
+    const source = new URL(originHeader);
+    return source.origin === authority.origin || (
+      LOOPBACK_HOSTS.has(source.hostname) && LOOPBACK_HOSTS.has(authority.hostname) &&
+      source.protocol === authority.protocol && source.port === authority.port
+    );
+  } catch {
+    return false;
+  }
+}
+
 export function isTrustedSameOriginRequest(request: Request): boolean {
   const authority = requestAuthority(request);
   if (!authority) return false;
   const fetchSite = request.headers.get("sec-fetch-site");
   if (fetchSite && fetchSite !== "same-origin" && fetchSite !== "none") return false;
   const origin = request.headers.get("origin");
-  if (!origin) return true;
-
-  try {
-    const source = new URL(origin);
-    return origin === source.origin && (source.origin === authority.origin || (
-      LOOPBACK_HOSTS.has(source.hostname) && LOOPBACK_HOSTS.has(authority.hostname) &&
-      source.protocol === authority.protocol && source.port === authority.port
-    ));
-  } catch {
-    return false;
+  if (origin) {
+    try {
+      const source = new URL(origin);
+      return origin === source.origin && isMatchingOrigin(origin, authority);
+    } catch {
+      return false;
+    }
   }
+  const referer = request.headers.get("referer");
+  if (referer) {
+    return isMatchingOrigin(referer, authority);
+  }
+  return true;
 }
 
 export function localApi<Args extends unknown[]>(handler: (request: Request, ...args: Args) => Response | Promise<Response>) {

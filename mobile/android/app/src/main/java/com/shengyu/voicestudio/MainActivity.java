@@ -2321,7 +2321,11 @@ public class MainActivity extends Activity {
         try {
             String entered = settingsApiKeyInput.getText().toString().trim();
             if(settingsClearApi.isChecked())securePreferences.clearApiKey();
-            else if (!entered.isEmpty()) { securePreferences.setApiKey(entered); settingsApiKeyInput.setText(""); }
+            else if (!entered.isEmpty()) {
+                if (!entered.matches("^[\\x21-\\x7e]{1,1024}$")) throw new IllegalArgumentException("API Key 包含非法字符。");
+                securePreferences.setApiKey(entered);
+                settingsApiKeyInput.setText("");
+            }
             String base = settingsApiBase.getText().toString().trim();
             baseUrlInput.setText(base);
             base=normalizeBaseUrl();
@@ -2496,9 +2500,14 @@ public class MainActivity extends Activity {
         if (value.endsWith("/")) value = value.substring(0, value.length() - 1);
         if (value.endsWith("/chat/completions")) value = value.substring(0, value.length() - "/chat/completions".length());
         URI uri = new URI(value);
-        if (!"https".equalsIgnoreCase(uri.getScheme()) || uri.getHost() == null ||
+        String host = uri.getHost() == null ? "" : uri.getHost().toLowerCase(Locale.ROOT).replaceAll("^\\[|\\]$", "");
+        if (!"https".equalsIgnoreCase(uri.getScheme()) || host.isEmpty() ||
             uri.getRawUserInfo() != null || uri.getRawQuery() != null || uri.getRawFragment() != null) {
             throw new IllegalArgumentException("API Base URL 必须是有效的 HTTPS 地址。");
+        }
+        if ("localhost".equals(host) || "0.0.0.0".equals(host) || "::1".equals(host) ||
+            host.startsWith("127.") || host.startsWith("169.254.") || host.startsWith("fe80:")) {
+            throw new IllegalArgumentException("API Base URL 不能指向本机或链路本地地址。");
         }
         return value;
     }
@@ -2507,6 +2516,9 @@ public class MainActivity extends Activity {
         String base = normalizeBaseUrl();
         String enteredKey = apiKeyInput.getText().toString().trim();
         if (!enteredKey.isEmpty()) {
+            if (!enteredKey.matches("^[\\x21-\\x7e]{1,1024}$")) {
+                throw new IllegalArgumentException("API Key 包含非法字符。");
+            }
             securePreferences.setApiKey(enteredKey);
             apiKeyInput.setText("");
             apiKeyInput.setHint(R.string.api_key_saved_hint);

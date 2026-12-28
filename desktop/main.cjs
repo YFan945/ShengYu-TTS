@@ -235,7 +235,7 @@ function loadLocalConfiguration() {
       "MIMO_API_KEY=",
       "MIMO_API_BASE=https://api.xiaomimimo.com/v1",
       "",
-    ].join("\r\n"), "utf8");
+    ].join("\r\n"), { encoding: "utf8", mode: 0o600 });
   }
   parseEnvFile(userConfig);
   if (!app.isPackaged) {
@@ -391,9 +391,17 @@ async function createWindow() {
       sandbox: true,
     },
   });
+  const isTrustedRendererEvent = (event) => {
+    if (!mainWindow || mainWindow.isDestroyed()) return false;
+    if (event.sender !== mainWindow.webContents || event.senderFrame !== mainWindow.webContents.mainFrame) return false;
+    try {
+      return new URL(event.senderFrame.url).origin === url;
+    } catch {
+      return false;
+    }
+  };
   ipcMain.on("audio-complete", (event, title, body, options) => {
-    if (!mainWindow || event.sender !== mainWindow.webContents || event.senderFrame !== mainWindow.webContents.mainFrame) return;
-    if (!event.senderFrame.url.startsWith(url + "/")) return;
+    if (!isTrustedRendererEvent(event)) return;
     if (typeof title !== "string" || typeof body !== "string") return;
     const force = Boolean(options && typeof options === "object" && options.force);
     const mode = readDesktopSettings().notificationMode || "background";
@@ -405,8 +413,7 @@ async function createWindow() {
     showAudioNotification(title.slice(0, 60), body.slice(0, 180));
   });
   ipcMain.handle("get-app-info", (event) => {
-    if (!mainWindow || event.sender !== mainWindow.webContents || event.senderFrame !== mainWindow.webContents.mainFrame) return null;
-    if (!event.senderFrame.url.startsWith(url + "/")) return null;
+    if (!isTrustedRendererEvent(event)) return null;
     return {
       version: app.getVersion(),
       supportsUpdates: Boolean(updates),
@@ -414,23 +421,19 @@ async function createWindow() {
     };
   });
   ipcMain.on("check-updates", (event) => {
-    if (!mainWindow || event.sender !== mainWindow.webContents || event.senderFrame !== mainWindow.webContents.mainFrame) return;
-    if (!event.senderFrame.url.startsWith(url + "/")) return;
+    if (!isTrustedRendererEvent(event)) return;
     void updates?.check(false);
   });
   ipcMain.on("install-update", (event) => {
-    if (!mainWindow || event.sender !== mainWindow.webContents || event.senderFrame !== mainWindow.webContents.mainFrame) return;
-    if (!event.senderFrame.url.startsWith(url + "/")) return;
+    if (!isTrustedRendererEvent(event)) return;
     updates?.install();
   });
   ipcMain.on("desktop-dialog-ready", (event) => {
-    if (!mainWindow || event.sender !== mainWindow.webContents || event.senderFrame !== mainWindow.webContents.mainFrame) return;
-    if (!event.senderFrame.url.startsWith(url + "/")) return;
+    if (!isTrustedRendererEvent(event)) return;
     markDialogHostReady();
   });
   ipcMain.on("desktop-dialog-response", (event, id, payload) => {
-    if (!mainWindow || event.sender !== mainWindow.webContents || event.senderFrame !== mainWindow.webContents.mainFrame) return;
-    if (!event.senderFrame.url.startsWith(url + "/")) return;
+    if (!isTrustedRendererEvent(event)) return;
     const entry = pendingDialogs.get(id);
     if (!entry) return;
     pendingDialogs.delete(id);
@@ -448,7 +451,12 @@ async function createWindow() {
   mainWindow.webContents.on("will-navigate", keepLocal);
   mainWindow.webContents.on("will-redirect", keepLocal);
   mainWindow.webContents.setWindowOpenHandler(({ url: target }) => {
-    if (/^https?:/i.test(target)) void shell.openExternal(target);
+    try {
+      const parsed = new URL(target);
+      if (parsed.protocol === "https:" && !parsed.username && !parsed.password) {
+        void shell.openExternal(parsed.toString());
+      }
+    } catch { /* Ignore invalid external URLs. */ }
     return { action: "deny" };
   });
   mainWindow.once("ready-to-show", () => mainWindow?.show());
