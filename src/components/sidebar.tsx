@@ -1,17 +1,34 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import {
   AudioLines,
   Clock3,
+  ExternalLink,
   HardDrive,
   Library,
   PanelLeftClose,
   PanelLeftOpen,
+  RefreshCw,
   Settings,
 } from "lucide-react";
+
+type UpdateState = {
+  state: "idle" | "checking" | "downloading" | "downloaded" | "up-to-date" | "error";
+  version: string;
+  availableVersion: string | null;
+  percent: number | null;
+  message: string;
+};
+
+type DesktopBridge = {
+  getAppInfo?: () => Promise<{ version: string; supportsUpdates: boolean; updateState: UpdateState } | null>;
+  checkUpdates?: () => void;
+  installUpdate?: () => void;
+  onUpdateStatus?: (cb: (state: UpdateState) => void) => () => void;
+};
 
 const primaryLinks = [
   { href: "/", label: "创作台", icon: AudioLines },
@@ -24,11 +41,23 @@ const secondaryLinks = [
 ];
 
 const SIDEBAR_KEY = "shengyu-sidebar-collapsed";
+const RELEASES_URL = "https://github.com/YFan945/ShengYu-TTS/releases";
+const FALLBACK_VERSION = process.env.NEXT_PUBLIC_APP_VERSION || "0.5.3";
 
 export function Sidebar() {
   const pathname = usePathname();
   const router = useRouter();
   const [collapsed, setCollapsed] = useState(false);
+  const [updatePopoverOpen, setUpdatePopoverOpen] = useState(false);
+  const [supportsUpdates, setSupportsUpdates] = useState(false);
+  const [updateState, setUpdateState] = useState<UpdateState>({
+    state: "idle",
+    version: FALLBACK_VERSION,
+    availableVersion: null,
+    percent: null,
+    message: "",
+  });
+  const popoverRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     try {
@@ -37,6 +66,36 @@ export function Sidebar() {
       document.documentElement.dataset.sidebarCollapsed = saved ? "1" : "0";
     } catch { /* ignore */ }
   }, []);
+
+  useEffect(() => {
+    const desktop = (window as Window & { shengyuDesktop?: DesktopBridge }).shengyuDesktop;
+    if (!desktop) return;
+    let active = true;
+    void desktop.getAppInfo?.().then((info) => {
+      if (!active || !info) return;
+      setSupportsUpdates(info.supportsUpdates);
+      if (info.updateState) setUpdateState(info.updateState);
+      else setUpdateState((prev) => ({ ...prev, version: info.version || prev.version }));
+    }).catch(() => undefined);
+    const unsub = desktop.onUpdateStatus?.((next) => {
+      if (active && next) setUpdateState(next);
+    });
+    return () => {
+      active = false;
+      unsub?.();
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!updatePopoverOpen) return;
+    const onPointerDown = (event: MouseEvent) => {
+      if (popoverRef.current && !popoverRef.current.contains(event.target as Node)) {
+        setUpdatePopoverOpen(false);
+      }
+    };
+    window.addEventListener("mousedown", onPointerDown);
+    return () => window.removeEventListener("mousedown", onPointerDown);
+  }, [updatePopoverOpen]);
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
@@ -58,12 +117,34 @@ export function Sidebar() {
     });
   }
 
+  const isBusy = updateState.state === "checking" || updateState.state === "downloading";
+  const isReady = updateState.state === "downloaded";
+  const ringTitle = isReady
+    ? `声屿 v${updateState.availableVersion || ""} 已就绪，点击安装`
+    : isBusy
+      ? updateState.message || "正在检查更新…"
+      : `声屿 v${updateState.version} · 检查更新`;
+
+  function handleCheckUpdates() {
+    const desktop = (window as Window & { shengyuDesktop?: DesktopBridge }).shengyuDesktop;
+    if (supportsUpdates && desktop?.checkUpdates) {
+      desktop.checkUpdates();
+    } else {
+      window.open(RELEASES_URL, "_blank", "noopener,noreferrer");
+    }
+  }
+
+  function handleInstallUpdate() {
+    const desktop = (window as Window & { shengyuDesktop?: DesktopBridge }).shengyuDesktop;
+    desktop?.installUpdate?.();
+  }
+
   return (
     <aside className={collapsed ? "sidebar collapsed" : "sidebar"}>
       <div className="sidebar-brand-row">
         <Link href="/" className="brand" aria-label="声屿首页">
           <span className="brand-mark" aria-hidden="true">
-            <svg viewBox="0 0 64 64" width="32" height="32">
+            <svg viewBox="0 0 64 64" width="38" height="38">
               <rect width="64" height="64" rx="20" fill="#EFEDFF" />
               <path d="M15 33c5 0 5-14 10-14s5 27 10 27 5-22 10-22 5 9 9 9" fill="none" stroke="#6C5CE7" strokeWidth="5" strokeLinecap="round" />
               <circle cx="49" cy="17" r="5" fill="#42B7A0" />
@@ -127,17 +208,62 @@ export function Sidebar() {
         </div>
       </nav>
 
-      <div className="sidebar-footer">
-        <Link
-          href="/settings"
-          className={pathname === "/settings" ? "sidebar-settings-btn active" : "sidebar-settings-btn"}
-          aria-current={pathname === "/settings" ? "page" : undefined}
-          title="设置 (Ctrl+,)"
-        >
-          <Settings size={17} strokeWidth={1.85} />
-          <span>设置</span>
-          <kbd className="sidebar-kbd">Ctrl+,</kbd>
-        </Link>
+      <div className="sidebar-footer" ref={popoverRef}>
+        {updatePopoverOpen && (
+          <div className="sidebar-update-popover" role="dialog" aria-label="版本与更新">
+            <div className="update-pop-head">
+              <strong>声屿 Voice Studio</strong>
+              <span className="update-pop-ver">v{updateState.version}</span>
+            </div>
+            <p className={`update-pop-status ${updateState.state}`}>
+              {updateState.message || (supportsUpdates ? "点击下方按钮检查新版本" : "可前往 GitHub 查看最新发行版")}
+            </p>
+            <div className="update-pop-actions">
+              {isReady ? (
+                <button type="button" className="button primary compact-btn" onClick={handleInstallUpdate}>
+                  重启并安装 v{updateState.availableVersion}
+                </button>
+              ) : (
+                <button type="button" className="button ghost compact-btn" disabled={isBusy} onClick={handleCheckUpdates}>
+                  {supportsUpdates ? <RefreshCw size={13} className={isBusy ? "spin" : ""} /> : <ExternalLink size={13} />}
+                  {isBusy ? "正在检查…" : supportsUpdates ? "检查更新" : "查看发行版"}
+                </button>
+              )}
+            </div>
+          </div>
+        )}
+
+        <div className="sidebar-footer-row">
+          <Link
+            href="/settings"
+            className={pathname === "/settings" ? "sidebar-settings-btn active" : "sidebar-settings-btn"}
+            aria-current={pathname === "/settings" ? "page" : undefined}
+            title="设置 (Ctrl+,)"
+          >
+            <Settings size={17} strokeWidth={1.85} />
+            <span>设置</span>
+            <kbd className="sidebar-kbd">Ctrl+,</kbd>
+          </Link>
+
+          <button
+            type="button"
+            className={`sidebar-update-ring ${isBusy ? "busy" : ""} ${isReady ? "ready" : ""} ${updatePopoverOpen ? "open" : ""}`}
+            onClick={() => setUpdatePopoverOpen((v) => !v)}
+            aria-label={ringTitle}
+            aria-expanded={updatePopoverOpen}
+            title={ringTitle}
+          >
+            <svg viewBox="0 0 32 32" width="24" height="24" aria-hidden="true">
+              <circle cx="16" cy="16" r="10.5" fill="none" stroke="currentColor" strokeOpacity="0.18" strokeWidth="2.4" />
+              <g className="ring-arcs">
+                <path d="M16 5.5 A10.5 10.5 0 0 1 25.1 10.8" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" />
+                <path d="M25.6 20.2 A10.5 10.5 0 0 1 6.2 19.5" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" />
+              </g>
+              <rect x="13" y="13" width="6" height="6" rx="1.6" transform="rotate(45 16 16)" fill="currentColor" fillOpacity="0.34" />
+            </svg>
+            {isReady && <i className="update-dot" aria-hidden="true" />}
+          </button>
+        </div>
       </div>
     </aside>
   );

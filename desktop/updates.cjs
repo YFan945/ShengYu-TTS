@@ -5,13 +5,19 @@ function supportsUpdates({ packaged, platform, installed, portable }) {
   return packaged && platform === "win32" && installed && !portable;
 }
 
-function createUpdater({ updater, version, log, showMessage, notifyBackground, isWindowVisible }) {
+function createUpdater({ updater, version, log, showMessage, notifyBackground, isWindowVisible, onStateChange }) {
   let pendingCheck = null;
   let downloadedVersion = null;
   let downloadPercent = null;
   let promptOpen = false;
   let installing = false;
   let stopped = false;
+  let currentState = { state: "idle", version, availableVersion: null, percent: null, message: "" };
+
+  function emitState(patch) {
+    currentState = { ...currentState, ...patch, version };
+    try { onStateChange?.(currentState); } catch { /* ignore */ }
+  }
 
   updater.autoDownload = true;
   updater.autoInstallOnAppQuit = false;
@@ -26,15 +32,27 @@ function createUpdater({ updater, version, log, showMessage, notifyBackground, i
 
   updater.on("error", (error) => {
     log("更新失败 " + error.message);
+    emitState({ state: "error", percent: null, message: "暂时无法检查或下载更新" });
     if (installing && !stopped) {
       installing = false;
       void showMessage({ type: "error", message: "无法启动更新安装。", detail: "请重新检查更新后重试。" });
     }
   });
-  updater.on("update-available", () => { downloadPercent = 0; });
+  updater.on("update-available", (info) => {
+    downloadPercent = 0;
+    emitState({ state: "downloading", availableVersion: info?.version || null, percent: 0, message: "正在下载新版本…" });
+  });
   updater.on("download-progress", ({ percent }) => {
     downloadPercent = Math.max(0, Math.min(100, Math.round(percent)));
+    emitState({ state: "downloading", percent: downloadPercent, message: "正在下载更新 " + downloadPercent + "%" });
   });
+
+  function installNow() {
+    if (stopped || installing || !downloadedVersion) return false;
+    installing = true;
+    updater.quitAndInstall(true, true);
+    return true;
+  }
 
   async function offerInstall() {
     if (stopped || installing || promptOpen || !downloadedVersion) return;
@@ -43,14 +61,13 @@ function createUpdater({ updater, version, log, showMessage, notifyBackground, i
       const { response } = await showMessage({
         type: "info",
         message: "声屿 " + downloadedVersion + " 已下载",
-        detail: "建议等当前合成完成、草稿保存后再重启安装。也可以稍后从「帮助 → 检查更新」安装。",
+        detail: "建议等当前合成完成、草稿保存后再重启安装。也可以稍后点击左下角更新圆环安装。",
         buttons: ["重启并安装", "稍后"],
         defaultId: 1,
         cancelId: 1,
       });
       if (response === 0 && !stopped) {
-        installing = true;
-        updater.quitAndInstall(true, true);
+        installNow();
       }
     } finally {
       promptOpen = false;
@@ -73,6 +90,7 @@ function createUpdater({ updater, version, log, showMessage, notifyBackground, i
     }
 
     try {
+      emitState({ state: "checking", percent: null, message: "正在检查更新…" });
       pendingCheck = (async () => {
         const result = await updater.checkForUpdates();
         if (result?.downloadPromise) {
@@ -84,13 +102,18 @@ function createUpdater({ updater, version, log, showMessage, notifyBackground, i
       const result = await pendingCheck;
       if (stopped) return;
       if (downloadedVersion) {
+        emitState({ state: "downloaded", availableVersion: downloadedVersion, percent: 100, message: "新版本 v" + downloadedVersion + " 已就绪" });
         if (interactive || isWindowVisible()) await offerInstall();
         else notifyBackground(downloadedVersion);
-      } else if (interactive && result && !result.isUpdateAvailable) {
-        await showMessage({ type: "info", message: "已是最新正式版", detail: "当前版本 " + version });
+      } else {
+        emitState({ state: "up-to-date", availableVersion: null, percent: null, message: "已是最新正式版" });
+        if (interactive && result && !result.isUpdateAvailable) {
+          await showMessage({ type: "info", message: "已是最新正式版", detail: "当前版本 " + version });
+        }
       }
     } catch (error) {
       log("无法完成更新检查 " + error.message);
+      emitState({ state: "error", percent: null, message: "暂时无法检查更新" });
       if (interactive && !stopped) await showMessage({
         type: "warning",
         message: "暂时无法检查或下载更新",
@@ -110,6 +133,8 @@ function createUpdater({ updater, version, log, showMessage, notifyBackground, i
 
   return {
     check,
+    install: installNow,
+    getState: () => currentState,
     stop() {
       stopped = true;
       clearTimeout(firstCheck);

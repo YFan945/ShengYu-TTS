@@ -278,12 +278,20 @@ html[data-sidebar-collapsed="1"] .app-shell {
 .main-nav a.mobile-settings-link { display: none; }
 
 .sidebar-footer {
+  position: relative;
   padding: 6px 10px 12px;
   display: grid;
   gap: 6px;
   flex-shrink: 0;
 }
+.sidebar-footer-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
 .sidebar-settings-btn {
+  flex: 1;
+  min-width: 0;
   height: 38px;
   padding: 0 10px;
   border: 0;
@@ -321,15 +329,94 @@ html[data-sidebar-collapsed="1"] .app-shell {
   flex-shrink: 0;
 }
 
+.sidebar-update-ring {
+  position: relative;
+  width: 34px;
+  height: 34px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: var(--surface-muted);
+  color: var(--muted);
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background 0.15s, color 0.15s, transform 0.14s;
+}
+.sidebar-update-ring:hover,
+.sidebar-update-ring.open {
+  background: var(--surface-hover);
+  color: var(--ink);
+}
+.sidebar-update-ring.ready {
+  background: var(--coral-soft);
+  color: var(--coral);
+}
+.sidebar-update-ring.busy .ring-arcs {
+  transform-origin: 16px 16px;
+  animation: spin 1.3s linear infinite;
+}
+.sidebar-update-ring .update-dot {
+  position: absolute;
+  top: 2px;
+  right: 2px;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--success);
+  box-shadow: 0 0 0 2px var(--sidebar);
+}
+
+.sidebar-update-popover {
+  position: fixed;
+  left: 14px;
+  bottom: 58px;
+  width: 224px;
+  padding: 13px 14px;
+  border: 1px solid var(--line-strong);
+  border-radius: 13px;
+  background: var(--surface);
+  box-shadow: var(--shadow-float);
+  display: grid;
+  gap: 8px;
+  z-index: 95;
+}
+.update-pop-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.update-pop-head strong { font-size: 13px; font-weight: 700; color: var(--ink); }
+.update-pop-ver {
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: var(--coral-soft);
+  color: var(--coral);
+  font: 700 11px/1.3 "Manrope Variable", sans-serif;
+}
+.update-pop-status {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--muted);
+}
+.update-pop-status.downloaded { color: var(--success); font-weight: 600; }
+.update-pop-status.error { color: var(--danger); }
+.update-pop-actions { display: grid; }
+.update-pop-actions .button { width: 100%; justify-content: center; }
+
 .sidebar.collapsed .brand-text,
 .sidebar.collapsed .nav-group-label,
 .sidebar.collapsed .main-nav a span,
 .sidebar.collapsed .sidebar-footer span,
 .sidebar.collapsed .sidebar-kbd { display: none; }
+.sidebar.collapsed .sidebar-footer-row { flex-direction: column; gap: 6px; }
 .sidebar.collapsed .sidebar-brand-row { justify-content: center; padding: 0; }
 .sidebar.collapsed .brand { display: none; }
 .sidebar.collapsed .main-nav a,
-.sidebar.collapsed .sidebar-settings-btn { justify-content: center; padding: 0; }
+.sidebar.collapsed .sidebar-settings-btn { justify-content: center; padding: 0; width: 100%; }
 
 /* =========================================================================
    Persistent Bottom Audio Dock + A/B Compare Drawer
@@ -724,7 +811,7 @@ select option { color: var(--ink); background: var(--surface); }
   justify-content: center;
   padding: 12px 0;
   min-width: 0;
-  flex: 1;
+  flex: 0 1 400px;
 }
 .project-controls { display: inline-flex; align-items: center; gap: 7px; max-width: 100%; }
 .project-switcher {
@@ -3011,6 +3098,7 @@ select option { color: var(--ink); background: var(--surface); }
   width: 100%;
   display: flex;
   align-items: center;
+  justify-content: space-between;
   gap: 2px;
   margin-top: 9px;
   overflow: hidden;
@@ -3068,16 +3156,16 @@ select option { color: var(--ink); background: var(--surface); }
 
 .result-hero.horizontal {
   min-height: 0;
-  flex: 0 1 560px;
-  min-width: 300px;
+  flex: 1 1 640px;
+  min-width: 320px;
   align-self: stretch;
-  padding: 10px 34px 10px 36px;
+  padding: 10px 34px 10px 44px;
   border: 0;
   border-radius: 0;
-  background: linear-gradient(90deg, transparent 0%, color-mix(in srgb, var(--sky-soft) 72%, transparent) 16%, var(--sky-soft) 100%);
+  background: linear-gradient(90deg, transparent 0%, color-mix(in srgb, var(--sky-soft) 72%, transparent) 14%, var(--sky-soft) 100%);
   display: flex;
   align-items: center;
-  gap: 18px;
+  gap: 20px;
 }
 .result-hero.horizontal::after {
   right: -28px;

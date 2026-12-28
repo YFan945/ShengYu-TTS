@@ -206,22 +206,16 @@ function configureDesktopUpdates() {
       : dialog.showMessageBox({ title: "声屿软件更新", ...options }),
     notifyBackground: (version) => ensureTray().displayBalloon({
       title: "声屿更新已下载",
-      content: version + " 已就绪。点击通知或从托盘选择「检查更新」进行安装。",
+      content: version + " 已就绪。点击通知或左下角更新圆环进行安装。",
     }),
+    onStateChange: (state) => {
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.webContents.send("update-status", state);
+      }
+    },
   });
   // Electron closes windows before its normal before-quit event during an update.
   electronAutoUpdater.on("before-quit-for-update", () => { quitting = true; });
-  Menu.setApplicationMenu(Menu.buildFromTemplate([
-    { label: "编辑", submenu: [
-      { role: "undo", label: "撤销" }, { role: "redo", label: "重做" },
-      { type: "separator" }, { role: "cut", label: "剪切" }, { role: "copy", label: "复制" },
-      { role: "paste", label: "粘贴" }, { role: "selectAll", label: "全选" },
-    ] },
-    { label: "帮助", submenu: [
-      { label: "检查更新", click: checkForDesktopUpdates },
-      { label: "声屿 " + app.getVersion(), enabled: false },
-    ] },
-  ]));
 }
 
 function reservePort() {
@@ -323,6 +317,7 @@ async function createWindow() {
     height: 920,
     minWidth: 390,
     minHeight: 680,
+    autoHideMenuBar: true,
     show: false,
     backgroundColor: initialDark ? "#0D0F14" : "#F8F9FB",
     title: "ShengYu Voice Studio",
@@ -346,6 +341,25 @@ async function createWindow() {
       if (mode === "background" && inForeground) return;
     }
     showAudioNotification(title.slice(0, 60), body.slice(0, 180));
+  });
+  ipcMain.handle("get-app-info", (event) => {
+    if (!mainWindow || event.sender !== mainWindow.webContents || event.senderFrame !== mainWindow.webContents.mainFrame) return null;
+    if (!event.senderFrame.url.startsWith(url + "/")) return null;
+    return {
+      version: app.getVersion(),
+      supportsUpdates: Boolean(updates),
+      updateState: updates ? updates.getState() : { state: "idle", version: app.getVersion(), availableVersion: null, percent: null, message: "" },
+    };
+  });
+  ipcMain.on("check-updates", (event) => {
+    if (!mainWindow || event.sender !== mainWindow.webContents || event.senderFrame !== mainWindow.webContents.mainFrame) return;
+    if (!event.senderFrame.url.startsWith(url + "/")) return;
+    void updates?.check(false);
+  });
+  ipcMain.on("install-update", (event) => {
+    if (!mainWindow || event.sender !== mainWindow.webContents || event.senderFrame !== mainWindow.webContents.mainFrame) return;
+    if (!event.senderFrame.url.startsWith(url + "/")) return;
+    updates?.install();
   });
   const keepLocal = (event, target) => {
     try {
