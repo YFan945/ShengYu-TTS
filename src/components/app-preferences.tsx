@@ -1,8 +1,7 @@
 "use client";
 
 import { useEffect, type ReactNode } from "react";
-import { usePathname } from "next/navigation";
-import { handleMediaPlay, stopActiveAudio } from "@/lib/browser-audio";
+import { handleMediaPlay } from "@/lib/browser-audio";
 
 type VisualSettings = { theme: string; fontSize: string; appearance?: string };
 
@@ -29,19 +28,26 @@ function apply(settings: VisualSettings) {
 }
 
 export function AppPreferences({ children }: { children: ReactNode }) {
-  const pathname = usePathname();
   useEffect(() => {
-    fetch("/api/settings", { cache: "no-store" }).then((response) => response.ok ? response.json() : null).then((body) => body?.settings && apply(body.settings)).catch(() => undefined);
+    fetch("/api/settings", { cache: "no-store" })
+      .then((response) => response.ok ? response.json() : null)
+      .then((body) => body?.settings && apply(body.settings))
+      .catch(() => undefined);
     const listener = (event: Event) => apply((event as CustomEvent<VisualSettings>).detail);
     window.addEventListener("shengyu:settings", listener);
     const media = window.matchMedia("(prefers-color-scheme: dark)");
-    const onSchemeChange = () => { if (currentVisual && currentVisual.appearance !== "dark" && currentVisual.appearance !== "light") apply(currentVisual); };
+    const onSchemeChange = () => {
+      if (currentVisual && currentVisual.appearance !== "dark" && currentVisual.appearance !== "light") {
+        apply(currentVisual);
+      }
+    };
     media.addEventListener("change", onSchemeChange);
-    return () => { window.removeEventListener("shengyu:settings", listener); media.removeEventListener("change", onSchemeChange); };
+    return () => {
+      window.removeEventListener("shengyu:settings", listener);
+      media.removeEventListener("change", onSchemeChange);
+    };
   }, []);
-  useEffect(() => {
-    void stopActiveAudio();
-  }, [pathname]);
+
   useEffect(() => {
     const listener = (event: Event) => {
       if (event.target instanceof HTMLMediaElement) handleMediaPlay(event.target);
@@ -49,5 +55,6 @@ export function AppPreferences({ children }: { children: ReactNode }) {
     document.addEventListener("play", listener, true);
     return () => document.removeEventListener("play", listener, true);
   }, []);
+
   return children;
 }

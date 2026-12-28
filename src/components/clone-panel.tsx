@@ -1,10 +1,12 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { CheckCircle2, FileAudio, Mic, Square, Upload, X } from "lucide-react";
+import { CheckCircle2, Mic, Plus, Square, Upload, X } from "lucide-react";
 import { AudioPlayer } from "@/components/audio-player";
 import { encodeWav, normalizeAudioFile } from "@/lib/browser-audio";
 import { InlineAudioPreview } from "@/components/inline-audio-preview";
+
+const cloneTagPresets = ["温柔", "叙事", "沉稳", "活泼", "治愈", "清甜", "电台", "有声书", "短视频", "科普", "广告", "磁性"];
 
 export function ClonePanel({ onCreated }: { onCreated: (id?: string) => void }) {
   const [file, setFile] = useState<File | null>(null);
@@ -12,6 +14,8 @@ export function ClonePanel({ onCreated }: { onCreated: (id?: string) => void }) 
   const [duration, setDuration] = useState(0);
   const [name, setName] = useState("");
   const [description, setDescription] = useState("");
+  const [tags, setTags] = useState<string[]>([]);
+  const [tagInput, setTagInput] = useState("");
   const [previewText, setPreviewText] = useState("你好，这里是声屿。愿这段声音，为你的故事带来恰到好处的温度。");
   const [consent, setConsent] = useState(false);
   const [recording, setRecording] = useState(false);
@@ -105,6 +109,17 @@ export function ClonePanel({ onCreated }: { onCreated: (id?: string) => void }) 
     window.setTimeout(() => setFeedback((current) => current?.text === next.text ? null : current), 3200);
   }
 
+  function addTag(raw: string) {
+    const clean = raw.trim().slice(0, 20);
+    if (!clean) return;
+    setTags((prev) => (prev.includes(clean) || prev.length >= 8 ? prev : [...prev, clean]));
+    setTagInput("");
+  }
+
+  function toggleTag(tag: string) {
+    setTags((prev) => (prev.includes(tag) ? prev.filter((item) => item !== tag) : prev.length >= 8 ? prev : [...prev, tag]));
+  }
+
   async function submit() {
     if (saveGuardRef.current || busy || saveLocked) return;
     if (!file || !name || !consent) { setMessage("请准备样本、填写名称并确认授权"); return; }
@@ -112,7 +127,7 @@ export function ClonePanel({ onCreated }: { onCreated: (id?: string) => void }) 
     setBusy(true); setMessage("正在保存音色样本…");
     try {
       const form = new FormData();
-      form.set("file", file); form.set("name", name); form.set("description", description); form.set("previewText", previewText); form.set("consent", "true");
+      form.set("file", file); form.set("name", name); form.set("description", description); form.set("previewText", previewText); form.set("tags", JSON.stringify(tags)); form.set("consent", "true");
       const response = await fetch("/api/voices/clone", { method: "POST", body: form });
       const body = await response.json().catch(() => ({}));
       if (!response.ok) {
@@ -124,7 +139,7 @@ export function ClonePanel({ onCreated }: { onCreated: (id?: string) => void }) 
       window.setTimeout(() => setSaveLocked(false), 1000);
       setMessage("克隆音色已成功保存");
       showFeedback({ tone: "success", text: "克隆音色已成功保存到音色库。" });
-      setFile(null); setName(""); setDescription(""); setConsent(false); onCreated(body.id);
+      setFile(null); setName(""); setDescription(""); setTags([]); setTagInput(""); setConsent(false); onCreated(body.id);
     } catch {
       const text = "克隆音色保存失败，请检查网络后重试。";
       setMessage(text); showFeedback({ tone: "warning", text });
@@ -135,8 +150,7 @@ export function ClonePanel({ onCreated }: { onCreated: (id?: string) => void }) 
   }
 
   return (
-    <section className="clone-builder" aria-labelledby="clone-title">
-      <div className="section-heading"><div><span className="eyebrow">声音样本</span><h3 id="clone-title">创建克隆音色</h3></div><FileAudio size={21} /></div>
+    <section className="clone-builder" aria-label="克隆音色表单">
       <div className="clone-actions">
         <label className="upload-button"><Upload size={17} />上传 MP3 / WAV<input type="file" accept="audio/mpeg,audio/mp3,audio/wav" onChange={(event) => { const selected = event.target.files?.[0]; event.target.value = ""; if (selected) void prepare(selected); }} /></label>
         <button type="button" className={recording ? "record-button recording" : "record-button"} onClick={recording ? stopRecording : startRecording}>
@@ -146,9 +160,46 @@ export function ClonePanel({ onCreated }: { onCreated: (id?: string) => void }) 
       </div>
       {file && <div className="sample-preview"><CheckCircle2 size={18} /><div><strong>{file.name}</strong><span>{duration.toFixed(1)} 秒 · {(file.size / 1024 / 1024).toFixed(2)} MB · 已裁剪静音</span></div>{sampleUrl && <AudioPlayer compact src={sampleUrl} label="样本试听" />}</div>}
       <div className="field-grid two"><label>音色名称<input value={name} onChange={(e) => setName(e.target.value)} placeholder="例如：我的旁白声" /></label><label>使用备注<input value={description} onChange={(e) => setDescription(e.target.value)} placeholder="适合纪录片与长文朗读" /></label></div>
+      <div className="studio-field">
+        <span>音色标签（方便在音色库分类与检索，最多 8 个）</span>
+        <div className="voice-tag-editor">
+          <div className="voice-tag-selected">
+            {tags.map((tag) => (
+              <span key={tag} className="voice-tag-chip">
+                {tag}
+                <button type="button" onClick={() => toggleTag(tag)} aria-label={`移除标签 ${tag}`}><X size={11} /></button>
+              </span>
+            ))}
+            <div className="voice-tag-input-row">
+              <input
+                value={tagInput}
+                maxLength={20}
+                onChange={(e) => setTagInput(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") {
+                    e.preventDefault();
+                    addTag(tagInput);
+                  }
+                }}
+                placeholder="输入自定义标签后回车…"
+              />
+              <button type="button" className="mini-btn" disabled={!tagInput.trim() || tags.length >= 8} onClick={() => addTag(tagInput)}>
+                <Plus size={12} />添加
+              </button>
+            </div>
+          </div>
+          <div className="voice-tag-suggestions">
+            {cloneTagPresets.map((tag) => (
+              <button key={tag} type="button" className={tags.includes(tag) ? "preset-chip active" : "preset-chip"} onClick={() => toggleTag(tag)}>
+                {tag}
+              </button>
+            ))}
+          </div>
+        </div>
+      </div>
       <label className="clone-preview-text">试听文案<input value={previewText} onChange={(e) => setPreviewText(e.target.value)} /></label>
       <label className="consent"><input type="checkbox" checked={consent} onChange={(e) => setConsent(e.target.checked)} /><span>我确认已获得声音本人明确授权，并仅将样本用于合法用途。</span></label>
-      <div className="form-footer"><span className="helper-text" role="status">{message}</span><div className="form-actions"><InlineAudioPreview cacheKey={`${file?.name || ""}:${file?.size || 0}:${file?.lastModified || 0}:${previewText}`} disabled={!file || !consent || !previewText.trim() || busy} request={(signal) => { const form = new FormData(); if (file) form.set("file", file); form.set("text", previewText); form.set("consent", String(consent)); return fetch("/api/voices/clone/preview", { method: "POST", body: form, signal }); }} /><button className="button secondary" type="button" disabled={busy || saveLocked} onClick={submit}>{busy ? "正在保存" : saveLocked ? "保存成功" : "保存到音色库"}</button></div></div>
+      <div className="form-footer"><span className="helper-text" role="status">{message}</span><div className="form-actions"><InlineAudioPreview cacheKey={`${file?.name || ""}:${file?.size || 0}:${file?.lastModified || 0}:${previewText}`} disabled={!file || !consent || !previewText.trim() || busy} request={(signal) => { const form = new FormData(); if (file) form.set("file", file); form.set("text", previewText); form.set("consent", String(consent)); return fetch("/api/voices/clone/preview", { method: "POST", body: form, signal }); }} /><button className="button primary" type="button" disabled={busy || saveLocked} onClick={submit}>{busy ? "正在保存" : saveLocked ? "保存成功" : "保存到音色库"}</button></div></div>
       {feedback && <div className={`feedback-toast ${feedback.tone}`} role="status" aria-live="polite">{feedback.text}</div>}
     </section>
   );

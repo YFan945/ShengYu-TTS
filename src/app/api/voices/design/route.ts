@@ -12,6 +12,7 @@ const schema = z.object({
   name: z.string().trim().min(1).max(80),
   description: z.string().trim().min(1).max(4000),
   recipe: z.record(z.string(), z.string()).default({}),
+  tags: z.array(z.string().trim().min(1).max(20)).max(8).optional(),
 });
 
 export const POST = localApi(async function POST(request: Request) {
@@ -29,11 +30,13 @@ export const POST = localApi(async function POST(request: Request) {
       existingId: duplicate.id,
     }, { status: 409 });
   }
+  const customTags = Array.from(new Set((parsed.data.tags || []).map((t) => t.trim()).filter(Boolean))).slice(0, 8);
+  const fallbackTags = Object.values(parsed.data.recipe).filter(Boolean).slice(0, 6);
   const asset = {
     id: crypto.randomUUID(), kind: "design", name: parsed.data.name,
     description, recipeJson: JSON.stringify(parsed.data.recipe),
     authorized: false, favorite: false, origin: "user", language: "zh", gender: parsed.data.recipe.gender || "neutral",
-    tagsJson: JSON.stringify(Object.values(parsed.data.recipe).filter(Boolean).slice(0, 6)), previewText: "你好，这里是声屿。愿这段声音，为你的故事带来恰到好处的温度。",
+    tagsJson: JSON.stringify(customTags.length ? customTags : fallbackTags), previewText: "你好，这里是声屿。愿这段声音，为你的故事带来恰到好处的温度。",
     protected: false, createdAt: Date.now(), updatedAt: Date.now(),
   };
   await db.insert(voiceAssets).values(asset);

@@ -2,11 +2,11 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
-import { BadgeCheck, Heart, Library, Pencil, Save, Search, Trash2, X } from "lucide-react";
+import { BadgeCheck, Heart, Library, Pencil, Plus, Save, Search, Trash2, WandSparkles, X } from "lucide-react";
 import { ConfirmDialog } from "@/components/confirm-dialog";
 import { LoadingState } from "@/components/loading-state";
-import { VoicePreviewButton } from "@/components/voice-preview-button";
 import { SampleAudioButton } from "@/components/sample-audio-button";
+import { VoicePreviewButton } from "@/components/voice-preview-button";
 import type { VoiceAssetDto } from "@/lib/types";
 
 const filters = [
@@ -18,8 +18,14 @@ const filters = [
   { id: "favorite", label: "收藏" },
 ];
 
+const suggestedVoiceTags = ["温柔", "叙事", "沉稳", "活泼", "治愈", "清甜", "电台", "有声书", "短视频", "科普", "广告", "磁性"];
+
 function voiceTypeLabel(item: VoiceAssetDto) {
   return item.origin === "official" ? "官方预置" : item.origin === "builtin" ? "内置设计" : item.kind === "clone" ? "授权克隆" : "我的设计";
+}
+
+function voiceToneClass(item: VoiceAssetDto) {
+  return `tone-${item.kind === "clone" ? "clone" : item.origin}`;
 }
 
 export function LibraryClient() {
@@ -31,6 +37,8 @@ export function LibraryClient() {
   const [editing, setEditing] = useState<VoiceAssetDto | null>(null);
   const [editName, setEditName] = useState("");
   const [editDescription, setEditDescription] = useState("");
+  const [editTags, setEditTags] = useState<string[]>([]);
+  const [editTagInput, setEditTagInput] = useState("");
   const [removing, setRemoving] = useState<VoiceAssetDto | null>(null);
   const [removeNeedsForce, setRemoveNeedsForce] = useState(false);
   const editNameInput = useRef<HTMLInputElement>(null);
@@ -57,12 +65,13 @@ export function LibraryClient() {
 
   async function confirmRemove() {
     const item = removing;
-    setRemoving(null); setRemoveNeedsForce(false);
+    setRemoving(null);
+    setRemoveNeedsForce(false);
     if (!item) return;
     const response = await fetch(`/api/voices/${item.id}${removeNeedsForce ? "?force=true" : ""}`, { method: "DELETE" });
     if (response.status === 409) {
-      // 音色仍有关联作品：重新弹出对话框，说明强制删除的后果。
-      setRemoving(item); setRemoveNeedsForce(true);
+      setRemoving(item);
+      setRemoveNeedsForce(true);
       return;
     }
     const body = await response.json().catch(() => ({}));
@@ -85,7 +94,22 @@ export function LibraryClient() {
   }
 
   function beginEdit(item: VoiceAssetDto) {
-    setEditing(item); setEditName(item.name); setEditDescription(item.description);
+    setEditing(item);
+    setEditName(item.name);
+    setEditDescription(item.description);
+    setEditTags(item.tags || []);
+    setEditTagInput("");
+  }
+
+  function addEditTag(raw: string) {
+    const clean = raw.trim().slice(0, 20);
+    if (!clean) return;
+    setEditTags((prev) => (prev.includes(clean) || prev.length >= 8 ? prev : [...prev, clean]));
+    setEditTagInput("");
+  }
+
+  function toggleEditTag(tag: string) {
+    setEditTags((prev) => (prev.includes(tag) ? prev.filter((item) => item !== tag) : prev.length >= 8 ? prev : [...prev, tag]));
   }
 
   async function saveEdit() {
@@ -93,10 +117,10 @@ export function LibraryClient() {
     const response = await fetch(`/api/voices/${editing.id}`, {
       method: "PATCH",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ name: editName, description: editDescription }),
+      body: JSON.stringify({ name: editName, description: editDescription, tags: editTags }),
     });
     const body = await response.json().catch(() => ({}));
-    setMessage(response.ok ? "音色名称和备注已更新" : body.error || "修改失败");
+    setMessage(response.ok ? "音色名称、标签和备注已更新" : body.error || "修改失败");
     if (response.ok) setEditing(null);
     await load();
   }
@@ -107,37 +131,182 @@ export function LibraryClient() {
   });
 
   return (
-    <div className="collection-page">
-      <header className="collection-header">
-        <div><span className="eyebrow">音色库</span><h1>集中管理所有可用音色</h1><p>浏览官方预置、设计配方和授权克隆，并直接用于音频合成。</p></div>
-        <Library size={34} />
-      </header>
-      <div className="library-toolbar">
-        <div className="segmented library-segments">
-          {filters.map((item) => <button key={item.id} className={filter === item.id ? "active" : ""} onClick={() => setFilter(item.id)}>{item.label}</button>)}
+    <div className="page-shell">
+      <header className="page-topbar">
+        <div className="page-topbar-title">
+          <h1>音色库</h1>
+          <p>浏览官方预置、设计配方与授权克隆，一键试听并用于合成</p>
         </div>
-        <label className="search-box"><Search size={16} /><input aria-label="搜索音色" value={query} onChange={(event) => setQuery(event.target.value)} placeholder="搜索音色" /></label>
+        <Link className="button primary compact-btn" href="/?panel=design">
+          <WandSparkles size={14} />设计新音色
+        </Link>
+      </header>
+
+      <div className="page-scroll-body">
+        <div className="collection-container">
+          <div className="library-toolbar">
+            <div className="segmented library-segments">
+              {filters.map((item) => (
+                <button key={item.id} className={filter === item.id ? "active" : ""} onClick={() => setFilter(item.id)}>
+                  {item.label}
+                </button>
+              ))}
+            </div>
+            <label className="search-box">
+              <Search size={15} />
+              <input aria-label="搜索音色" value={query} onChange={(event) => setQuery(event.target.value)} placeholder="搜索音色名、风格或标签…" />
+            </label>
+          </div>
+
+          {message && <p className="status-message" role="status">{message}</p>}
+
+          {loading ? (
+            <LoadingState rows={6} label="正在加载音色库" />
+          ) : (
+            <div className="voice-library-grid">
+              {visible.map((item) => (
+                <article key={item.id} className={`library-card ${voiceToneClass(item)}`}>
+                  <div className="library-card-head">
+                    <span className="voice-avatar">{item.name.slice(0, 1)}</span>
+                    <div className="library-card-title">
+                      <h2>{item.name}</h2>
+                      <span className="asset-kind">{voiceTypeLabel(item)} · {item.language === "en" ? "English" : "中文"}</span>
+                    </div>
+                    <button
+                      type="button"
+                      className={item.favorite ? "favorite-button active" : "favorite-button"}
+                      onClick={() => void favorite(item)}
+                      aria-label={item.favorite ? "取消收藏" : "收藏"}
+                    >
+                      <Heart size={15} fill={item.favorite ? "currentColor" : "none"} />
+                    </button>
+                  </div>
+
+                  <p className="library-card-desc">{item.description}</p>
+
+                  <div className="record-tags">
+                    {item.tags.slice(0, 6).map((tag) => <em key={tag}>{tag}</em>)}
+                    {item.kind === "clone" && <em className="verified"><BadgeCheck size={12} />已授权</em>}
+                  </div>
+
+                  <div className="library-actions">
+                    <div className="library-actions-left">
+                      <VoicePreviewButton voiceId={item.id} initialUrl={item.previewAudioUrl} compact />
+                      {item.kind === "clone" && item.sampleAudioUrl && <SampleAudioButton url={item.sampleAudioUrl} compact />}
+                    </div>
+                    <div className="library-actions-right">
+                      {!item.protected && (
+                        <button type="button" onClick={() => beginEdit(item)} aria-label={`修改 ${item.name}`} title="修改名称和备注">
+                          <Pencil size={14} />
+                        </button>
+                      )}
+                      {!item.protected && (
+                        <button type="button" className="danger-hover" onClick={() => { setRemoveNeedsForce(false); setRemoving(item); }} aria-label={`删除 ${item.name}`} title="删除音色">
+                          <Trash2 size={14} />
+                        </button>
+                      )}
+                      <Link className="use-voice-link" href={`/?panel=synthesis&voiceId=${encodeURIComponent(item.id)}`}>
+                        用于创作 →
+                      </Link>
+                    </div>
+                  </div>
+                </article>
+              ))}
+            </div>
+          )}
+
+          {!loading && !visible.length && (
+            <div className="page-empty">
+              <Library size={26} />
+              <strong>没有找到匹配的音色</strong>
+              <span>调整分类或搜索词，也可以去创作台设计新声音。</span>
+              <Link className="button primary compact-btn" href="/?panel=design">去设计音色</Link>
+            </div>
+          )}
+        </div>
       </div>
-      {message && <p className="status-message">{message}</p>}
-      {loading ? <LoadingState rows={5} label="正在加载音色库" /> : (
-        <div className="voice-library-grid">
-          {visible.map((item) => (
-            <article key={item.id} className={`library-card voice-asset-card tone-${item.kind === "clone" ? "clone" : item.origin}`}>
-              <button className={item.favorite ? "favorite-button active" : "favorite-button"} onClick={() => favorite(item)} aria-label="收藏"><Heart size={16} fill={item.favorite ? "currentColor" : "none"} /></button>
-              <div className="library-orb">{item.name.slice(0, 1)}</div>
-              <span className="asset-kind">{voiceTypeLabel(item)}</span>
-              <h2>{item.name}</h2>
-              <p>{item.description}</p>
-              <div className="record-tags">{item.tags.slice(0, 3).map((tag) => <em key={tag}>{tag}</em>)}</div>
-              <div className="asset-meta">{item.kind === "clone" && <span><BadgeCheck size={14} />授权已确认</span>}<time>{item.language === "en" ? "English" : "中文"}</time></div>
-              <div className="library-actions"><VoicePreviewButton voiceId={item.id} initialUrl={item.previewAudioUrl} compact />{item.kind === "clone" && item.sampleAudioUrl && <SampleAudioButton url={item.sampleAudioUrl} compact />}<Link href={`/?panel=synthesis&voiceId=${encodeURIComponent(item.id)}`}>用于创作</Link>{!item.protected && <button onClick={() => beginEdit(item)} aria-label={`修改 ${item.name}`} title="修改名称和备注"><Pencil size={16} /></button>}{!item.protected && <button onClick={() => { setRemoveNeedsForce(false); setRemoving(item); }} aria-label={`删除 ${item.name}`}><Trash2 size={16} /></button>}</div>
-            </article>
-          ))}
+
+      {editing && (
+        <div className="modal-backdrop" onMouseDown={() => setEditing(null)}>
+          <div className="modal-panel" role="dialog" aria-modal="true" aria-label="修改音色信息" onMouseDown={(event) => event.stopPropagation()}>
+            <header className="modal-head">
+              <div>
+                <h2>修改音色名称与备注</h2>
+                <p>更新本地音色库中的名称与使用说明。</p>
+              </div>
+              <button type="button" className="modal-close-btn" onClick={() => setEditing(null)} aria-label="关闭编辑">
+                <X size={17} />
+              </button>
+            </header>
+            <div className="modal-form-body">
+              <label className="studio-field">
+                <span>音色名称</span>
+                <input ref={editNameInput} value={editName} maxLength={80} onChange={(event) => setEditName(event.target.value)} />
+              </label>
+              <label className="studio-field">
+                <span>使用备注</span>
+                <textarea rows={3} value={editDescription} maxLength={800} onChange={(event) => setEditDescription(event.target.value)} placeholder="记录适合的场景、情绪或用途" />
+              </label>
+              <div className="studio-field">
+                <span>音色标签（最多 8 个）</span>
+                <div className="voice-tag-editor">
+                  <div className="voice-tag-selected">
+                    {editTags.map((tag) => (
+                      <span key={tag} className="voice-tag-chip">
+                        {tag}
+                        <button type="button" onClick={() => toggleEditTag(tag)} aria-label={`移除标签 ${tag}`}><X size={11} /></button>
+                      </span>
+                    ))}
+                    <div className="voice-tag-input-row">
+                      <input
+                        value={editTagInput}
+                        maxLength={20}
+                        onChange={(e) => setEditTagInput(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter") {
+                            e.preventDefault();
+                            addEditTag(editTagInput);
+                          }
+                        }}
+                        placeholder="输入标签后回车…"
+                      />
+                      <button type="button" className="mini-btn" disabled={!editTagInput.trim() || editTags.length >= 8} onClick={() => addEditTag(editTagInput)}>
+                        <Plus size={12} />添加
+                      </button>
+                    </div>
+                  </div>
+                  <div className="voice-tag-suggestions">
+                    {suggestedVoiceTags.map((tag) => (
+                      <button key={tag} type="button" className={editTags.includes(tag) ? "preset-chip active" : "preset-chip"} onClick={() => toggleEditTag(tag)}>
+                        {tag}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              </div>
+            </div>
+            <footer className="modal-foot">
+              <span />
+              <div className="segments-bar-group">
+                <button type="button" className="button ghost compact-btn" onClick={() => setEditing(null)}>取消</button>
+                <button type="button" className="button primary compact-btn" disabled={!editName.trim()} onClick={() => void saveEdit()}>
+                  <Save size={14} />保存修改
+                </button>
+              </div>
+            </footer>
+          </div>
         </div>
       )}
-      {!loading && !visible.length && <div className="page-empty"><Library size={28} /><strong>没有找到匹配的音色</strong><span>调整分类或搜索词，也可以去创作台设计新声音。</span><Link className="button primary" href="/?panel=design">去设计音色</Link></div>}
-      {editing && <div className="detail-backdrop" onMouseDown={() => setEditing(null)}><aside className="voice-edit-dialog" role="dialog" aria-modal="true" aria-label="修改音色信息" onMouseDown={(event) => event.stopPropagation()}><button className="drawer-close" onClick={() => setEditing(null)} aria-label="关闭编辑"><X /></button><span className="eyebrow">音色库管理</span><h2>修改名称与备注</h2><label>音色名称<input ref={editNameInput} value={editName} maxLength={80} onChange={(event) => setEditName(event.target.value)} /></label><label>使用备注<textarea value={editDescription} maxLength={800} onChange={(event) => setEditDescription(event.target.value)} placeholder="记录适合的场景、情绪或用途" /></label><button className="button primary" disabled={!editName.trim()} onClick={saveEdit}><Save size={16} />保存修改</button></aside></div>}
-      <ConfirmDialog open={removing !== null} danger title={`删除音色“${removing?.name || ""}”及其本地样本？`} description={removeNeedsForce ? "该音色仍有关联作品。强制删除后历史记录会保留，但本地样本文件将被移除，此操作不可撤销。" : "删除后不可恢复，历史记录中的音色快照会保留。"} confirmText={removeNeedsForce ? "强制删除" : "删除"} onConfirm={confirmRemove} onCancel={() => { setRemoving(null); setRemoveNeedsForce(false); }} />
+
+      <ConfirmDialog
+        open={removing !== null}
+        danger
+        title={`删除音色“${removing?.name || ""}”及其本地样本？`}
+        description={removeNeedsForce ? "该音色仍有关联作品。强制删除后历史记录会保留，但本地样本文件将被移除，此操作不可撤销。" : "删除后不可恢复，历史记录中的音色快照会保留。"}
+        confirmText={removeNeedsForce ? "强制删除" : "删除"}
+        onConfirm={() => void confirmRemove()}
+        onCancel={() => { setRemoving(null); setRemoveNeedsForce(false); }}
+      />
     </div>
   );
 }

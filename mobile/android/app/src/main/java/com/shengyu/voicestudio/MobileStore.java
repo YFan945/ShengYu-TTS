@@ -123,8 +123,12 @@ final class MobileStore extends SQLiteOpenHelper {
     void setFavorite(String id,boolean favorite){ContentValues v=new ContentValues();v.put("favorite",favorite?1:0);getWritableDatabase().update("voices",v,"id=?",new String[]{id});}
     void setPreviewUri(String id,String uri){ContentValues v=new ContentValues();v.put("preview_uri",uri);getWritableDatabase().update("voices",v,"id=?",new String[]{id});}
     void updateVoiceMetadata(String id,String name,String description){
+        updateVoiceMetadata(id,name,description,null);
+    }
+    void updateVoiceMetadata(String id,String name,String description,String tags){
         Voice existing=findVoice(id);
         ContentValues v=new ContentValues();v.put("name",name);v.put("description",description);
+        if(tags!=null)v.put("tags",tags);
         if(existing!=null&&"design".equals(existing.kind)){
             v.put("value",description);
             if(!description.equals(existing.description))v.put("preview_uri","");

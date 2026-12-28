@@ -177,11 +177,35 @@ public class MainActivity extends Activity {
     private TextView segmentsEmpty;
     private Spinner segmentsPauseSpinner;
     private Button segmentsSplitButton, segmentsAddButton, segmentsGenerateAllButton, segmentsMergeButton;
-    private Button segmentsImportButton, segmentsRetryButton;
+    private Button segmentsImportButton, segmentsExportScriptButton, segmentsRetryButton;
+    private LinearLayout segmentsCastContainer;
+    private EditText designTagsInput, cloneTagsInput;
+    private LinearLayout designTagsPresets, cloneTagsPresets;
+    private TextView soundstageSubtitle;
     private TextView segmentsStatus;
     private boolean segmentTaskActive, segmentBatchActive, stopSegmentBatch, applyingProject;
     private final List<ScriptSegment> scriptSegments = new ArrayList<>();
+    private final Set<String> expandedSegmentIds = new LinkedHashSet<>();
     private int defaultSegmentPauseMs = 300;
+    private static final String[] VOICE_TAG_PRESETS = {"温柔", "叙事", "沉稳", "活泼", "治愈", "清甜", "电台", "有声书", "短视频", "科普", "广告", "磁性"};
+    private static final String SAMPLE_STRUCTURED_SCRIPT =
+        "---\n"
+        + "pause: 300\n"
+        + "voices:\n"
+        + "  旁白:\n"
+        + "    voice: 冰糖\n"
+        + "    direction: 温暖、松弛，语速稍慢\n"
+        + "  旅人:\n"
+        + "    voice: 白桦\n"
+        + "    direction: 沉稳低沉，略带风尘感\n"
+        + "  小女孩:\n"
+        + "    voice: 茉莉\n"
+        + "    direction: 清脆好奇，带一点天真\n"
+        + "---\n\n"
+        + "旁白：傍晚的海风从窗外吹进来，带着一点潮湿的咸味。[停顿片刻]\n"
+        + "旅人：你听，码头的渡轮刚刚靠岸，最后一班船比平时晚了五分钟。\n"
+        + "小女孩（压低声音、带点神秘感）：[轻笑] 那我们快跑过去吧，不然灯塔就要熄灯啦。\n"
+        + "旁白：街角的灯一盏盏亮起，今天的故事，就从这座小岛开始。";
     private View playerBar;
     private Button playerBarPlayPause, playerBarSpeed, playerBarClose;
     private SeekBar playerBarSeekbar;
@@ -343,8 +367,11 @@ public class MainActivity extends Activity {
         segmentsGenerateAllButton = findViewById(R.id.segments_generate_all_button);
         segmentsMergeButton = findViewById(R.id.segments_merge_button);
         segmentsImportButton = findViewById(R.id.segments_import_button);
+        segmentsExportScriptButton = findViewById(R.id.segments_export_script_button);
+        segmentsCastContainer = findViewById(R.id.segments_cast_container);
         segmentsRetryButton = findViewById(R.id.segments_retry_button);
         segmentsStatus = findViewById(R.id.segments_status);
+        soundstageSubtitle = findViewById(R.id.soundstage_subtitle);
         directorPresetsScroll = findViewById(R.id.director_presets_scroll);
         directorPresetsContainer = findViewById(R.id.director_presets_container);
         playerBar = findViewById(R.id.player_bar);
@@ -366,7 +393,9 @@ public class MainActivity extends Activity {
         designTextureInput=findViewById(R.id.design_texture_input); designEmotionInput=findViewById(R.id.design_emotion_input);
         designPaceInput=findViewById(R.id.design_pace_input); designRoleInput=findViewById(R.id.design_role_input);
         designWarning=findViewById(R.id.design_warning); previewDesignButton=findViewById(R.id.preview_design_button); saveDesignButton=findViewById(R.id.save_design_button);
+        designTagsInput=findViewById(R.id.design_tags_input); designTagsPresets=findViewById(R.id.design_tags_presets);
         cloneNameInput=findViewById(R.id.clone_name_input); cloneNoteInput=findViewById(R.id.clone_note_input); clonePreviewTextInput=findViewById(R.id.clone_preview_text_input);
+        cloneTagsInput=findViewById(R.id.clone_tags_input); cloneTagsPresets=findViewById(R.id.clone_tags_presets);
         recordSampleButton=findViewById(R.id.record_sample_button); previewCloneButton=findViewById(R.id.preview_clone_button); saveCloneButton=findViewById(R.id.save_clone_button);
         instantPreviewButton=findViewById(R.id.instant_preview_button);
         speechLabel=findViewById(R.id.speech_label); tagsCard=findViewById(R.id.tags_card); outputResultPanel=findViewById(R.id.output_result_panel);
@@ -550,6 +579,16 @@ public class MainActivity extends Activity {
         segmentsSplitButton.setOnClickListener(view->splitScriptToSegments());
         segmentsAddButton.setOnClickListener(view->addScriptSegment());
         segmentsImportButton.setOnClickListener(view -> importDialogue());
+        segmentsExportScriptButton.setOnClickListener(view -> copyStructuredScriptMarkdown());
+        populateTagPresetChips(designTagsPresets, designTagsInput);
+        populateTagPresetChips(cloneTagsPresets, cloneTagsInput);
+        if (designTagsInput != null && designTagsInput.getText().toString().trim().isEmpty()) {
+            designTagsInput.setText("温柔, 叙事");
+        }
+        formatSpinner.setOnItemSelectedListener(new android.widget.AdapterView.OnItemSelectedListener() {
+            @Override public void onItemSelected(android.widget.AdapterView<?> parent, View view, int position, long id) { updateSoundstageSubtitle(); }
+            @Override public void onNothingSelected(android.widget.AdapterView<?> parent) {}
+        });
         segmentsGenerateAllButton.setOnClickListener(view -> {
             if (segmentBatchActive) {
                 stopSegmentBatch = true;
@@ -621,15 +660,17 @@ public class MainActivity extends Activity {
                 scheduleProjectSave();
             }
         });
-        projectTitleInput.addTextChangedListener(simpleWatcher(this::scheduleProjectSave));
+        projectTitleInput.addTextChangedListener(simpleWatcher(() -> { scheduleProjectSave(); updateSoundstageSubtitle(); }));
 
         TextWatcher designWatcher=simpleWatcher(this::composeDesignPrompt);
         designAgeInput.addTextChangedListener(designWatcher); designGenderInput.addTextChangedListener(designWatcher); designTextureInput.addTextChangedListener(designWatcher);
         designEmotionInput.addTextChangedListener(designWatcher); designPaceInput.addTextChangedListener(designWatcher); designRoleInput.addTextChangedListener(designWatcher);
         descriptionInput.addTextChangedListener(simpleWatcher(this::validateDesignPrompt));
 
-        // 细粒度标签
+        // 细粒度标签（4 色柔和胶囊，与 Web 创作台一致）
         String[] audioTags = {"开心", "悲伤", "愤怒", "温柔", "紧张", "轻笑", "大笑", "抽泣", "深呼吸", "叹气", "小声", "提高音量", "语速加快", "停顿片刻", "气声", "沙哑"};
+        int[] tagColors = {getColor(R.color.iris_hover), getColor(R.color.sky), getColor(R.color.mint_dark), getColor(R.color.ochre)};
+        int[] tagBgColors = {getColor(R.color.iris_soft), getColor(R.color.sky_soft), getColor(R.color.success_soft), getColor(R.color.ochre_soft)};
         LinearLayout tagRow=null;
         for (int tagIndex=0;tagIndex<audioTags.length;tagIndex++) {
             String tag=audioTags[tagIndex];
@@ -638,20 +679,24 @@ public class MainActivity extends Activity {
             tagButton.setText("["+tag+"]");
             tagButton.setTextSize(12);
             tagButton.setAllCaps(false);
-            tagButton.setPadding(24, 8, 24, 8);
+            tagButton.setPadding(16, 8, 16, 8);
             tagButton.setMinHeight(36);
-            tagButton.setBackgroundResource(R.drawable.button_secondary_background);
+            int tone = tagIndex % 4;
+            int fg = tagColors[tone];
+            int bg = tagBgColors[tone];
+            int stroke = android.graphics.Color.argb(92, android.graphics.Color.red(fg), android.graphics.Color.green(fg), android.graphics.Color.blue(fg));
+            tagButton.setBackground(roundedSurface(bg, stroke, 9));
             tagButton.setBackgroundTintList(null);
             tagButton.setStateListAnimator(null);
-            tagButton.setTextColor(getColor(R.color.iris));
+            tagButton.setTextColor(fg);
             LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT,1f);
             params.setMargins(0, 0, 8, 8);
             tagButton.setLayoutParams(params);
             tagButton.setOnClickListener(view -> insertTag(tag));
             if(tagRow!=null)tagRow.addView(tagButton);
         }
-        singingTagButton=new Button(this);singingTagButton.setText("♫  唱歌");singingTagButton.setTextSize(12);singingTagButton.setAllCaps(false);singingTagButton.setBackgroundResource(R.drawable.button_secondary_background);singingTagButton.setBackgroundTintList(null);singingTagButton.setStateListAnimator(null);singingTagButton.setTextColor(getColor(R.color.iris));singingTagButton.setOnClickListener(view->{String value=textInput.getText().toString();if(!value.startsWith("(唱歌)"))textInput.setText("(唱歌)"+value);});
-        Button clearTagsButton=new Button(this);clearTagsButton.setText(R.string.clear_inline_tags);clearTagsButton.setTextSize(12);clearTagsButton.setAllCaps(false);clearTagsButton.setBackgroundResource(R.drawable.button_secondary_background);clearTagsButton.setBackgroundTintList(null);clearTagsButton.setStateListAnimator(null);clearTagsButton.setTextColor(getColor(R.color.error));clearTagsButton.setOnClickListener(view->clearInlineTags());
+        singingTagButton=new Button(this);singingTagButton.setText("♫  唱歌");singingTagButton.setTextSize(12);singingTagButton.setAllCaps(false);singingTagButton.setBackground(roundedSurface(getColor(R.color.iris_soft),getColor(R.color.mode_tab_stroke),9));singingTagButton.setBackgroundTintList(null);singingTagButton.setStateListAnimator(null);singingTagButton.setTextColor(getColor(R.color.iris_hover));singingTagButton.setOnClickListener(view->{String value=textInput.getText().toString();if(!value.startsWith("(唱歌)"))textInput.setText("(唱歌)"+value);});
+        Button clearTagsButton=new Button(this);clearTagsButton.setText(R.string.clear_inline_tags);clearTagsButton.setTextSize(12);clearTagsButton.setAllCaps(false);int errFg=getColor(R.color.error);int errStroke=android.graphics.Color.argb(105,android.graphics.Color.red(errFg),android.graphics.Color.green(errFg),android.graphics.Color.blue(errFg));clearTagsButton.setBackground(roundedSurface(getColor(R.color.danger_soft),errStroke,9));clearTagsButton.setBackgroundTintList(null);clearTagsButton.setStateListAnimator(null);clearTagsButton.setTextColor(errFg);clearTagsButton.setOnClickListener(view->clearInlineTags());
         LinearLayout singingRow=new LinearLayout(this);
         LinearLayout.LayoutParams singLp=new LinearLayout.LayoutParams(0,LinearLayout.LayoutParams.WRAP_CONTENT,1f);singLp.setMargins(0,0,8,0);
         singingRow.addView(singingTagButton,singLp);
@@ -949,39 +994,341 @@ public class MainActivity extends Activity {
         scheduleProjectSave();
     }
 
-    private void importDialogue() {
-        EditText input = new EditText(this);
-        input.setHint("旁白：雨停了。\n角色甲：我们走吧。");
-        input.setMinLines(3);
-        new AlertDialog.Builder(this).setTitle("导入对白").setView(input)
-            .setNegativeButton("取消", null).setPositiveButton("追加到脚本", (dialog, button) -> {
-                java.util.regex.Pattern linePattern = java.util.regex.Pattern.compile("^([^:：]{1,24})[:：]\\s*(.+)$");
-                Map<String, ScriptSegment> templates = new java.util.LinkedHashMap<>();
-                for (ScriptSegment segment : scriptSegments) if (!segment.role.isEmpty()) templates.putIfAbsent(segment.role, segment);
-                for (String raw : input.getText().toString().split("\\r?\\n")) {
-                    String line = raw.trim();
-                    if (line.isEmpty()) continue;
-                    ScriptSegment segment = new ScriptSegment();
-                    segment.id = java.util.UUID.randomUUID().toString();
-                    segment.pauseMs = defaultSegmentPauseMs;
-                    segment.voiceAssetId = selectedVoiceOption == null ? "" : selectedVoiceOption.id;
-                    segment.direction = directionInput.getText().toString();
-                    segment.text = line;
-                    java.util.regex.Matcher match = linePattern.matcher(line);
-                    if (match.matches() && !match.group(2).startsWith("//")) {
-                        segment.role = match.group(1).trim();
-                        segment.text = match.group(2).trim();
-                        ScriptSegment template = templates.get(segment.role);
-                        if (template != null) {
-                            segment.voiceAssetId = template.voiceAssetId;
-                            segment.direction = template.direction;
+    private void populateTagPresetChips(LinearLayout container, EditText targetInput) {
+        if (container == null || targetInput == null) return;
+        container.removeAllViews();
+        float d = getResources().getDisplayMetrics().density;
+        for (int i = 0; i < VOICE_TAG_PRESETS.length; i++) {
+            final String preset = VOICE_TAG_PRESETS[i];
+            Button chip = new Button(this);
+            chip.setText("+" + preset);
+            chip.setTextSize(11);
+            chip.setAllCaps(false);
+            chip.setMinWidth(0);
+            chip.setMinimumWidth(0);
+            chip.setMinHeight((int) (30 * d));
+            chip.setMinimumHeight((int) (30 * d));
+            chip.setPadding((int) (10 * d), (int) (4 * d), (int) (10 * d), (int) (4 * d));
+            chip.setBackground(roundedSurface(getColor(R.color.surface_muted), getColor(R.color.border), 8));
+            chip.setBackgroundTintList(null);
+            chip.setStateListAnimator(null);
+            chip.setTextColor(getColor(R.color.muted));
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+            lp.setMargins(0, 0, (int) (6 * d), 0);
+            chip.setLayoutParams(lp);
+            chip.setOnClickListener(v -> toggleVoiceTagInInput(targetInput, preset));
+            container.addView(chip);
+        }
+    }
+
+    private void toggleVoiceTagInInput(EditText input, String tag) {
+        List<String> tags = parseTagList(input.getText().toString());
+        if (tags.contains(tag)) tags.remove(tag);
+        else if (tags.size() < 8) tags.add(tag);
+        else Toast.makeText(this, "最多添加 8 个标签", Toast.LENGTH_SHORT).show();
+        input.setText(String.join(", ", tags));
+        input.setSelection(input.getText().length());
+    }
+
+    private List<String> parseTagList(String raw) {
+        List<String> out = new ArrayList<>();
+        if (raw == null || raw.trim().isEmpty()) return out;
+        for (String part : raw.split("[,，、;；\\s]+")) {
+            String t = part.trim();
+            if (!t.isEmpty() && t.length() <= 16 && !out.contains(t) && out.size() < 8) out.add(t);
+        }
+        return out;
+    }
+
+    private String normalizeTagCsv(String raw) {
+        return String.join(",", parseTagList(raw));
+    }
+
+    private void updateSoundstageSubtitle() {
+        if (soundstageSubtitle == null) return;
+        String title = projectTitleInput != null ? projectTitleInput.getText().toString().trim() : "";
+        if (title.isEmpty()) title = currentProject != null && !currentProject.title.isEmpty() ? currentProject.title : "未命名作品";
+        boolean segMode = scriptModeGroup != null && scriptModeGroup.getCheckedRadioButtonId() == R.id.script_mode_segments;
+        String suffix;
+        if (segMode) {
+            suffix = scriptSegments.size() + " 段脚本";
+        } else {
+            String voiceName = selectedVoiceOption != null ? selectedVoiceOption.name : "未选音色";
+            String fmt = formatSpinner != null && formatSpinner.getSelectedItemPosition() == 1 ? "MP3" : "WAV";
+            suffix = voiceName + " · " + fmt;
+        }
+        soundstageSubtitle.setText("当前项目：" + title + " · " + suffix);
+    }
+
+    private VoiceCatalog.VoiceOption matchVoiceByQuery(String query, List<VoiceCatalog.VoiceOption> voices) {
+        if (query == null) return null;
+        String needle = query.trim().toLowerCase(Locale.ROOT);
+        if (needle.isEmpty()) return null;
+        for (VoiceCatalog.VoiceOption v : voices) {
+            if (v.id.toLowerCase(Locale.ROOT).equals(needle) || v.name.toLowerCase(Locale.ROOT).equals(needle)) return v;
+        }
+        for (VoiceCatalog.VoiceOption v : voices) {
+            if (v.name.toLowerCase(Locale.ROOT).contains(needle) || needle.contains(v.name.toLowerCase(Locale.ROOT))) return v;
+        }
+        return null;
+    }
+
+    private static final class ParsedRoleDef {
+        String voiceId = "";
+        String direction = "";
+    }
+
+    private List<ScriptSegment> parseStructuredScriptText(String rawText, List<VoiceCatalog.VoiceOption> voices) {
+        List<ScriptSegment> out = new ArrayList<>();
+        if (rawText == null || rawText.trim().isEmpty()) return out;
+        String fallbackVoiceId = selectedVoiceOption != null ? selectedVoiceOption.id : (voices.isEmpty() ? "" : voices.get(0).id);
+        String fallbackDirection = directionInput != null ? directionInput.getText().toString().trim() : "";
+        int parsedPauseMs = defaultSegmentPauseMs;
+        Map<String, ParsedRoleDef> roleDefs = new java.util.LinkedHashMap<>();
+        for (ScriptSegment existing : scriptSegments) {
+            if (!existing.role.isEmpty() && !roleDefs.containsKey(existing.role)) {
+                ParsedRoleDef def = new ParsedRoleDef();
+                def.voiceId = existing.voiceAssetId;
+                def.direction = existing.direction;
+                roleDefs.put(existing.role, def);
+            }
+        }
+        String normalized = rawText.replace("\r\n", "\n").replace("\r", "\n");
+        String body = normalized;
+        // 1. Standard YAML Frontmatter (--- ... ---)
+        java.util.regex.Matcher fm = java.util.regex.Pattern.compile("^\\s*---\\s*\\n([\\s\\S]*?)\\n---\\s*(?:\\n|$)").matcher(normalized);
+        if (fm.find()) {
+            String yaml = fm.group(1);
+            body = normalized.substring(fm.end());
+            boolean inVoices = false;
+            String currentYamlRole = null;
+            for (String rawLine : yaml.split("\n")) {
+                String trimmed = rawLine.trim();
+                if (trimmed.isEmpty() || trimmed.startsWith("#")) continue;
+                int indent = 0;
+                while (indent < rawLine.length() && rawLine.charAt(indent) == ' ') indent++;
+                if (indent == 0) {
+                    currentYamlRole = null;
+                    if (trimmed.matches("^voices\\s*:$")) { inVoices = true; continue; }
+                    inVoices = false;
+                    java.util.regex.Matcher pm = java.util.regex.Pattern.compile("^pause\\s*:\\s*(\\d+)").matcher(trimmed);
+                    if (pm.find()) {
+                        try { parsedPauseMs = Math.max(0, Math.min(3000, Integer.parseInt(pm.group(1)))); } catch (Exception ignored) {}
+                    }
+                    continue;
+                }
+                if (!inVoices) continue;
+                if (indent <= 2) {
+                    java.util.regex.Matcher rm = java.util.regex.Pattern.compile("^([^:：]+?)\\s*[:：]\\s*(.*)$").matcher(trimmed);
+                    if (rm.matches()) {
+                        String role = rm.group(1).trim();
+                        String rest = rm.group(2).trim();
+                        currentYamlRole = role;
+                        ParsedRoleDef def = roleDefs.computeIfAbsent(role, k -> new ParsedRoleDef());
+                        if (!rest.isEmpty()) {
+                            String[] parts = rest.split("\\|", 2);
+                            VoiceCatalog.VoiceOption mv = matchVoiceByQuery(parts[0], voices);
+                            if (mv != null) def.voiceId = mv.id;
+                            if (parts.length > 1) def.direction = parts[1].trim();
                         }
                     }
-                    scriptSegments.add(segment);
+                } else if (currentYamlRole != null) {
+                    ParsedRoleDef def = roleDefs.computeIfAbsent(currentYamlRole, k -> new ParsedRoleDef());
+                    java.util.regex.Matcher km = java.util.regex.Pattern.compile("^(voice|音色|direction|导演|提示词)\\s*[:：]\\s*(.*)$").matcher(trimmed);
+                    if (km.matches()) {
+                        String k = km.group(1);
+                        String val = km.group(2).trim();
+                        if ("voice".equals(k) || "音色".equals(k)) {
+                            VoiceCatalog.VoiceOption mv = matchVoiceByQuery(val, voices);
+                            if (mv != null) def.voiceId = mv.id;
+                        } else {
+                            def.direction = val;
+                        }
+                    }
                 }
-                renderScriptSegments();
-                scheduleProjectSave();
-            }).show();
+            }
+        }
+        // 2. Parse shorthand role definitions + dialogue lines with optional Fountain inline overrides
+        java.util.regex.Pattern shorthandEq = java.util.regex.Pattern.compile("^@?([^:：=\\n]{1,24})\\s*=\\s*(.+)$");
+        java.util.regex.Pattern shorthandAt = java.util.regex.Pattern.compile("^@([^:：\\n]{1,24})\\s*[:：]\\s*(.+)$");
+        java.util.regex.Pattern dialoguePat = java.util.regex.Pattern.compile("^([^:：\\n]{1,36})\\s*[:：]\\s*(.*)$");
+        java.util.regex.Pattern inlineCuePat = java.util.regex.Pattern.compile("^(.+?)[（(]([^）)]+)[）)]\\s*$");
+        boolean headerSection = true;
+        ScriptSegment lastSeg = null;
+        for (String rawLine : body.split("\n")) {
+            String line = rawLine.trim();
+            if (line.isEmpty()) {
+                if (!out.isEmpty()) headerSection = false;
+                continue;
+            }
+            if (line.startsWith("#") || line.equals("---")) continue;
+            java.util.regex.Matcher eqM = shorthandEq.matcher(line);
+            if (headerSection && eqM.matches()) {
+                String role = eqM.group(1).trim();
+                String[] parts = eqM.group(2).trim().split("\\|", 2);
+                ParsedRoleDef def = roleDefs.computeIfAbsent(role, k -> new ParsedRoleDef());
+                VoiceCatalog.VoiceOption mv = matchVoiceByQuery(parts[0], voices);
+                if (mv != null) def.voiceId = mv.id;
+                if (parts.length > 1) def.direction = parts[1].trim();
+                continue;
+            }
+            java.util.regex.Matcher atM = shorthandAt.matcher(line);
+            if (headerSection && atM.matches()) {
+                String role = atM.group(1).trim();
+                String[] parts = atM.group(2).trim().split("\\|", 2);
+                ParsedRoleDef def = roleDefs.computeIfAbsent(role, k -> new ParsedRoleDef());
+                VoiceCatalog.VoiceOption mv = matchVoiceByQuery(parts[0], voices);
+                if (mv != null) def.voiceId = mv.id;
+                if (parts.length > 1) def.direction = parts[1].trim();
+                continue;
+            }
+            java.util.regex.Matcher dm = dialoguePat.matcher(line);
+            if (dm.matches() && !dm.group(2).trim().startsWith("//")) {
+                String speakerRaw = dm.group(1).trim();
+                String content = dm.group(2).trim();
+                // Check if header shorthand "旁白：冰糖" (exact voice name only, before dialogue starts)
+                if (headerSection && out.isEmpty() && !content.isEmpty()) {
+                    String[] parts = content.split("\\|", 2);
+                    VoiceCatalog.VoiceOption mv = matchVoiceByQuery(parts[0], voices);
+                    if (mv != null && parts[0].trim().length() <= 20) {
+                        ParsedRoleDef def = roleDefs.computeIfAbsent(speakerRaw, k -> new ParsedRoleDef());
+                        def.voiceId = mv.id;
+                        if (parts.length > 1) def.direction = parts[1].trim();
+                        continue;
+                    }
+                }
+                headerSection = false;
+                String role = speakerRaw;
+                String inlineDir = "";
+                java.util.regex.Matcher cm = inlineCuePat.matcher(speakerRaw);
+                if (cm.matches()) {
+                    role = cm.group(1).trim();
+                    inlineDir = cm.group(2).trim();
+                }
+                if (content.isEmpty()) continue;
+                ParsedRoleDef def = roleDefs.get(role);
+                ScriptSegment seg = new ScriptSegment();
+                seg.id = java.util.UUID.randomUUID().toString();
+                seg.role = role;
+                seg.voiceAssetId = (def != null && !def.voiceId.isEmpty()) ? def.voiceId : fallbackVoiceId;
+                seg.direction = !inlineDir.isEmpty() ? inlineDir : (def != null && !def.direction.isEmpty() ? def.direction : fallbackDirection);
+                seg.text = content;
+                seg.pauseMs = parsedPauseMs;
+                out.add(seg);
+                lastSeg = seg;
+                continue;
+            }
+            headerSection = false;
+            if (lastSeg != null) {
+                lastSeg.text = lastSeg.text + "\n" + line;
+            } else {
+                ScriptSegment seg = new ScriptSegment();
+                seg.id = java.util.UUID.randomUUID().toString();
+                seg.role = "旁白";
+                ParsedRoleDef def = roleDefs.get("旁白");
+                seg.voiceAssetId = (def != null && !def.voiceId.isEmpty()) ? def.voiceId : fallbackVoiceId;
+                seg.direction = (def != null && !def.direction.isEmpty()) ? def.direction : fallbackDirection;
+                seg.text = line;
+                seg.pauseMs = parsedPauseMs;
+                out.add(seg);
+                lastSeg = seg;
+            }
+        }
+        defaultSegmentPauseMs = parsedPauseMs;
+        return out;
+    }
+
+    private void copyStructuredScriptMarkdown() {
+        if (scriptSegments.isEmpty()) {
+            Toast.makeText(this, "当前还没有多段脚本可复制", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        List<VoiceCatalog.VoiceOption> voices = allVoiceOptions.isEmpty() ? VoiceCatalog.all(mobileStore, getPreferencesStore()) : allVoiceOptions;
+        Map<String, String> voiceNames = new java.util.HashMap<>();
+        for (VoiceCatalog.VoiceOption v : voices) voiceNames.put(v.id, v.name);
+        Map<String, ScriptSegment> roleDefaults = new java.util.LinkedHashMap<>();
+        for (ScriptSegment seg : scriptSegments) {
+            if (!seg.role.isEmpty()) roleDefaults.putIfAbsent(seg.role, seg);
+        }
+        StringBuilder sb = new StringBuilder();
+        sb.append("---\n");
+        sb.append("pause: ").append(defaultSegmentPauseMs).append("\n");
+        if (!roleDefaults.isEmpty()) {
+            sb.append("voices:\n");
+            for (Map.Entry<String, ScriptSegment> entry : roleDefaults.entrySet()) {
+                ScriptSegment s = entry.getValue();
+                sb.append("  ").append(entry.getKey()).append(":\n");
+                sb.append("    voice: ").append(voiceNames.getOrDefault(s.voiceAssetId, s.voiceAssetId)).append("\n");
+                if (!s.direction.trim().isEmpty()) {
+                    sb.append("    direction: ").append(s.direction.trim()).append("\n");
+                }
+            }
+        }
+        sb.append("---\n\n");
+        for (ScriptSegment seg : scriptSegments) {
+            String role = seg.role.isEmpty() ? "旁白" : seg.role;
+            ScriptSegment def = roleDefaults.get(role);
+            boolean dirOverridden = def != null && !seg.direction.trim().isEmpty() && !seg.direction.trim().equals(def.direction.trim());
+            sb.append(role);
+            if (dirOverridden) sb.append("（").append(seg.direction.trim()).append("）");
+            sb.append("：").append(seg.text.trim()).append("\n");
+        }
+        android.content.ClipboardManager clipboard = (android.content.ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
+        if (clipboard != null) {
+            clipboard.setPrimaryClip(android.content.ClipData.newPlainText("ShengYu Script", sb.toString()));
+            Toast.makeText(this, "已复制标准 .md 多角色脚本", Toast.LENGTH_SHORT).show();
+        }
+    }
+
+    private void importDialogue() {
+        LinearLayout container = new LinearLayout(this);
+        container.setOrientation(LinearLayout.VERTICAL);
+        int pad = (int) (16 * getResources().getDisplayMetrics().density);
+        container.setPadding(pad, pad / 2, pad, 0);
+
+        TextView guide = new TextView(this);
+        guide.setText("支持标准 YAML 头部（--- pause / voices ---）、简写（旁白 = 冰糖 | 温暖），以及单句括号覆写（小女孩（压低声音）：台词）。");
+        guide.setTextSize(12);
+        guide.setTextColor(getColor(R.color.muted));
+        container.addView(guide);
+
+        EditText input = new EditText(this);
+        input.setHint("---\nvoices:\n  旁白:\n    voice: 冰糖\n    direction: 温暖松弛\n---\n旁白：傍晚的海风吹进来。\n小女孩（压低声音）：快走吧。");
+        input.setMinLines(8);
+        input.setMaxLines(14);
+        input.setGravity(android.view.Gravity.TOP | android.view.Gravity.START);
+        input.setTextSize(12);
+        container.addView(input);
+
+        AlertDialog dialog = new AlertDialog.Builder(this)
+            .setTitle("导入长文本多角色脚本")
+            .setView(container)
+            .setNeutralButton("填入示例", null)
+            .setNegativeButton("追加导入", (d, which) -> applyImportedScript(input.getText().toString(), false))
+            .setPositiveButton("覆盖导入", (d, which) -> applyImportedScript(input.getText().toString(), true))
+            .create();
+        dialog.setOnShowListener(ignored -> dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener(v -> {
+            input.setText(SAMPLE_STRUCTURED_SCRIPT);
+            input.setSelection(input.getText().length());
+        }));
+        dialog.show();
+    }
+
+    private void applyImportedScript(String raw, boolean replace) {
+        List<VoiceCatalog.VoiceOption> voices = allVoiceOptions.isEmpty() ? VoiceCatalog.all(mobileStore, getPreferencesStore()) : allVoiceOptions;
+        List<ScriptSegment> parsed = parseStructuredScriptText(raw, voices);
+        if (parsed.isEmpty()) {
+            Toast.makeText(this, "未解析到有效台词段落", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        if (replace) {
+            scriptSegments.clear();
+            expandedSegmentIds.clear();
+        }
+        scriptSegments.addAll(parsed);
+        renderScriptSegments();
+        scheduleProjectSave();
+        Toast.makeText(this, (replace ? "已覆盖导入 " : "已追加导入 ") + parsed.size() + " 段台词", Toast.LENGTH_SHORT).show();
     }
 
     private void editRole(ScriptSegment template, List<VoiceCatalog.VoiceOption> voices) {
@@ -1023,6 +1370,7 @@ public class MainActivity extends Activity {
     private void renderScriptSegments() {
         if (segmentsContainer == null) return;
         segmentsContainer.removeAllViews();
+        if (segmentsCastContainer != null) segmentsCastContainer.removeAllViews();
         List<String> missing = new ArrayList<>();
         int pending = 0, failed = 0;
         for (int i = 0; i < scriptSegments.size(); i++) {
@@ -1037,6 +1385,7 @@ public class MainActivity extends Activity {
         segmentsSplitButton.setEnabled(!locked);
         segmentsAddButton.setEnabled(!locked);
         segmentsImportButton.setEnabled(!locked);
+        if (segmentsExportScriptButton != null) segmentsExportScriptButton.setEnabled(!locked && !scriptSegments.isEmpty());
         segmentsPauseSpinner.setEnabled(!locked);
         projectSpinner.setEnabled(!locked);
         projectNewButton.setEnabled(!locked);
@@ -1051,26 +1400,69 @@ public class MainActivity extends Activity {
         segmentsStatus.setText(!missing.isEmpty() ? "导出前请完成第 " + String.join("、", missing) + " 段。"
             : scriptSegments.size() > 100 ? "一次最多导出 100 段。" : "");
         segmentsEmpty.setVisibility(scriptSegments.isEmpty() ? View.VISIBLE : View.GONE);
+        updateSoundstageSubtitle();
+
         List<VoiceCatalog.VoiceOption> voices = allVoiceOptions.isEmpty() ? VoiceCatalog.all(mobileStore, getPreferencesStore()) : allVoiceOptions;
         String[] voiceLabels = VoiceCatalog.labels(voices);
-        java.util.Set<String> shownRoles = new java.util.HashSet<>();
+        Map<String, String> voiceNameMap = new java.util.HashMap<>();
+        for (VoiceCatalog.VoiceOption v : voices) voiceNameMap.put(v.id, v.name);
+
+        // Role Cast Bar (single source of truth per role, zero repetition)
+        Map<String, ScriptSegment> roleDefaults = new java.util.LinkedHashMap<>();
+        Map<String, Integer> roleCounts = new java.util.LinkedHashMap<>();
         for (ScriptSegment segment : scriptSegments) {
-            if (segment.role.isEmpty() || !shownRoles.add(segment.role)) continue;
-            Button role = new Button(this);
-            role.setText("角色模板 · " + segment.role);
-            role.setAllCaps(false);
-            role.setEnabled(!locked);
-            role.setOnClickListener(view -> editRole(segment, voices));
-            segmentsContainer.addView(role);
+            if (!segment.role.isEmpty()) {
+                roleDefaults.putIfAbsent(segment.role, segment);
+                roleCounts.put(segment.role, roleCounts.getOrDefault(segment.role, 0) + 1);
+            }
+        }
+        float d = getResources().getDisplayMetrics().density;
+        if (segmentsCastContainer != null && !roleDefaults.isEmpty()) {
+            TextView castTitle = new TextView(this);
+            castTitle.setText("角色音色与导演表（" + roleDefaults.size() + " 个角色 · 点击同步该角色全部台词）");
+            castTitle.setTextSize(12);
+            castTitle.setTextColor(getColor(R.color.muted));
+            castTitle.setPadding(0, 0, 0, (int) (6 * d));
+            segmentsCastContainer.addView(castTitle);
+            for (Map.Entry<String, ScriptSegment> entry : roleDefaults.entrySet()) {
+                ScriptSegment tpl = entry.getValue();
+                LinearLayout castRow = new LinearLayout(this);
+                castRow.setOrientation(LinearLayout.VERTICAL);
+                castRow.setBackground(roundedSurface(getColor(R.color.surface_muted), getColor(R.color.border), 11));
+                int cp = (int) (10 * d);
+                castRow.setPadding(cp, cp, cp, cp);
+                LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+                clp.setMargins(0, 0, 0, (int) (6 * d));
+                castRow.setLayoutParams(clp);
+                TextView castHead = new TextView(this);
+                String vName = voiceNameMap.getOrDefault(tpl.voiceAssetId, "未选音色");
+                castHead.setText(tpl.role + "  (" + roleCounts.get(tpl.role) + " 段)  ·  " + vName);
+                castHead.setTextColor(themePrimaryColor());
+                castHead.setTextSize(13);
+                castHead.setTypeface(null, android.graphics.Typeface.BOLD);
+                castRow.addView(castHead);
+                TextView castDir = new TextView(this);
+                castDir.setText(tpl.direction.trim().isEmpty() ? "点击配置角色音色与默认导演提示词" : "导演：" + tpl.direction.trim());
+                castDir.setTextColor(getColor(R.color.muted));
+                castDir.setTextSize(11);
+                castRow.addView(castDir);
+                castRow.setEnabled(!locked);
+                castRow.setOnClickListener(v -> editRole(tpl, voices));
+                segmentsCastContainer.addView(castRow);
+            }
         }
 
         for (int index = 0; index < scriptSegments.size(); index++) {
             final int pos = index;
             final ScriptSegment seg = scriptSegments.get(index);
+            final ScriptSegment roleDef = seg.role.isEmpty() ? null : roleDefaults.get(seg.role);
+            final boolean hasOverride = roleDef != null && (!seg.voiceAssetId.equals(roleDef.voiceAssetId) || !seg.direction.trim().equals(roleDef.direction.trim()));
+            final boolean isExpanded = expandedSegmentIds.contains(seg.id);
+
             LinearLayout card = new LinearLayout(this);
             card.setOrientation(LinearLayout.VERTICAL);
             card.setBackgroundResource(R.drawable.card_background);
-            int pad = (int) (12 * getResources().getDisplayMetrics().density);
+            int pad = (int) (12 * d);
             card.setPadding(pad, pad, pad, pad);
             LinearLayout.LayoutParams cardLp = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
             cardLp.setMargins(0, 0, 0, pad);
@@ -1080,50 +1472,76 @@ public class MainActivity extends Activity {
             header.setOrientation(LinearLayout.HORIZONTAL);
             header.setGravity(android.view.Gravity.CENTER_VERTICAL);
             TextView badge = new TextView(this);
-            badge.setText("#" + (index + 1) + (seg.role.isEmpty() ? "" : " · " + seg.role));
+            String segVoiceName = voiceNameMap.getOrDefault(seg.voiceAssetId, "未选音色");
+            badge.setText("#" + (index + 1) + (seg.role.isEmpty() ? "" : " · " + seg.role) + " · " + segVoiceName + (hasOverride ? " [覆写]" : ""));
             badge.setTextColor(themePrimaryColor());
-            badge.setTextSize(13);
+            badge.setTextSize(12);
             badge.setTypeface(null, android.graphics.Typeface.BOLD);
-            header.addView(badge);
+            header.addView(badge, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
 
-            Spinner voicePick = new Spinner(this);
-            String[] labelsWithPlaceholder = new String[voiceLabels.length + 1];
-            labelsWithPlaceholder[0] = "请选择音色";
-            System.arraycopy(voiceLabels, 0, labelsWithPlaceholder, 1, voiceLabels.length);
-            voicePick.setAdapter(new ArrayAdapter<>(this, android.R.layout.simple_spinner_dropdown_item, labelsWithPlaceholder));
-            int selVoice = 0;
-            for (int v = 0; v < voices.size(); v++) if (voices.get(v).id.equals(seg.voiceAssetId)) { selVoice = v + 1; break; }
-            voicePick.setSelection(selVoice);
-            voicePick.setEnabled(!locked);
-            voicePick.setOnItemSelectedListener(new android.widget.AdapterView.OnItemSelectedListener() {
-                @Override public void onItemSelected(android.widget.AdapterView<?> p, View v, int i, long id) {
-                    if (!locked && i > 0 && i <= voices.size() && !voices.get(i - 1).id.equals(seg.voiceAssetId)) {
-                        seg.voiceAssetId = voices.get(i - 1).id; invalidateSegment(seg); scheduleProjectSave();
-                    }
-                }
-                @Override public void onNothingSelected(android.widget.AdapterView<?> p) {}
+            Button tune = new Button(this);
+            tune.setText(isExpanded ? "收起" : "微调");
+            tune.setTextSize(11);
+            tune.setAllCaps(false);
+            tune.setMinWidth(0);
+            tune.setMinimumWidth(0);
+            tune.setPadding((int) (8 * d), 4, (int) (8 * d), 4);
+            tune.setEnabled(!locked);
+            tune.setOnClickListener(v -> {
+                if (expandedSegmentIds.contains(seg.id)) expandedSegmentIds.remove(seg.id);
+                else expandedSegmentIds.add(seg.id);
+                renderScriptSegments();
             });
-            header.addView(voicePick, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
-
-            Button up = new Button(this); up.setText("↑"); up.setMinWidth(0); up.setPadding(16, 4, 16, 4); up.setEnabled(!locked && pos > 0);
+            Button up = new Button(this); up.setText("↑"); up.setMinWidth(0); up.setMinimumWidth(0); up.setPadding(12, 4, 12, 4); up.setEnabled(!locked && pos > 0);
             up.setOnClickListener(v -> { ScriptSegment moved = scriptSegments.remove(pos); scriptSegments.add(pos - 1, moved); renderScriptSegments(); scheduleProjectSave(); });
-            Button down = new Button(this); down.setText("↓"); down.setMinWidth(0); down.setPadding(16, 4, 16, 4); down.setEnabled(!locked && pos < scriptSegments.size() - 1);
+            Button down = new Button(this); down.setText("↓"); down.setMinWidth(0); down.setMinimumWidth(0); down.setPadding(12, 4, 12, 4); down.setEnabled(!locked && pos < scriptSegments.size() - 1);
             down.setOnClickListener(v -> { ScriptSegment moved = scriptSegments.remove(pos); scriptSegments.add(pos + 1, moved); renderScriptSegments(); scheduleProjectSave(); });
-            Button del = new Button(this); del.setText("×"); del.setEnabled(!locked); del.setMinWidth(0); del.setPadding(16, 4, 16, 4); del.setTextColor(getColor(R.color.error));
-            del.setOnClickListener(v -> { scriptSegments.remove(pos); renderScriptSegments(); scheduleProjectSave(); });
-            header.addView(up); header.addView(down); header.addView(del);
+            Button del = new Button(this); del.setText("×"); del.setEnabled(!locked); del.setMinWidth(0); del.setMinimumWidth(0); del.setPadding(12, 4, 12, 4); del.setTextColor(getColor(R.color.error));
+            del.setOnClickListener(v -> { scriptSegments.remove(pos); expandedSegmentIds.remove(seg.id); renderScriptSegments(); scheduleProjectSave(); });
+            header.addView(tune); header.addView(up); header.addView(down); header.addView(del);
             card.addView(header);
 
-            EditText dirInput = new EditText(this);
-            dirInput.setHint("本段导演指令（可选）");
-            dirInput.setText(seg.direction);
-            dirInput.setEnabled(!locked);
-            dirInput.setTextSize(12);
-            dirInput.addTextChangedListener(simpleWatcher(() -> {
-                String val = dirInput.getText().toString();
-                if (!val.equals(seg.direction)) { seg.direction = val; invalidateSegment(seg); scheduleProjectSave(); }
-            }));
-            card.addView(dirInput, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+            if (isExpanded) {
+                LinearLayout overrideBox = new LinearLayout(this);
+                overrideBox.setOrientation(LinearLayout.VERTICAL);
+                overrideBox.setBackground(roundedSurface(getColor(R.color.surface_muted), getColor(R.color.border), 9));
+                int op = (int) (8 * d);
+                overrideBox.setPadding(op, op, op, op);
+                LinearLayout.LayoutParams olp = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+                olp.setMargins(0, (int) (6 * d), 0, (int) (6 * d));
+                overrideBox.setLayoutParams(olp);
+
+                Spinner voicePick = new Spinner(this);
+                String[] labelsWithPlaceholder = new String[voiceLabels.length + 1];
+                labelsWithPlaceholder[0] = "请选择音色";
+                System.arraycopy(voiceLabels, 0, labelsWithPlaceholder, 1, voiceLabels.length);
+                voicePick.setAdapter(new ArrayAdapter<>(this, android.R.layout.simple_spinner_dropdown_item, labelsWithPlaceholder));
+                int selVoice = 0;
+                for (int v = 0; v < voices.size(); v++) if (voices.get(v).id.equals(seg.voiceAssetId)) { selVoice = v + 1; break; }
+                voicePick.setSelection(selVoice);
+                voicePick.setEnabled(!locked);
+                voicePick.setOnItemSelectedListener(new android.widget.AdapterView.OnItemSelectedListener() {
+                    @Override public void onItemSelected(android.widget.AdapterView<?> p, View v, int i, long id) {
+                        if (!locked && i > 0 && i <= voices.size() && !voices.get(i - 1).id.equals(seg.voiceAssetId)) {
+                            seg.voiceAssetId = voices.get(i - 1).id; invalidateSegment(seg); scheduleProjectSave();
+                        }
+                    }
+                    @Override public void onNothingSelected(android.widget.AdapterView<?> p) {}
+                });
+                overrideBox.addView(voicePick, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+
+                EditText dirInput = new EditText(this);
+                dirInput.setHint("单句导演提示词覆写（留空则继承角色默认）");
+                dirInput.setText(seg.direction);
+                dirInput.setEnabled(!locked);
+                dirInput.setTextSize(12);
+                dirInput.addTextChangedListener(simpleWatcher(() -> {
+                    String val = dirInput.getText().toString();
+                    if (!val.equals(seg.direction)) { seg.direction = val; invalidateSegment(seg); scheduleProjectSave(); }
+                }));
+                overrideBox.addView(dirInput, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+                card.addView(overrideBox);
+            }
 
             EditText bodyInput = new EditText(this);
             bodyInput.setHint("输入第 " + (index + 1) + " 段文本");
@@ -1394,6 +1812,7 @@ public class MainActivity extends Activity {
         if(selectedVoiceOption==null){selectedVoiceMeta.setText("没有找到匹配的音色");previewVoiceButton.setEnabled(false);if(singingTagButton!=null)singingTagButton.setVisibility(View.GONE);return;}
         List<String> tags=VoiceCatalog.tags(selectedVoiceOption);String capabilities=(selectedVoiceOption.streaming?"低延迟试听":"完整生成试听")+" · 导演指令 · 细粒度标签"+(selectedVoiceOption.singing?" · 唱歌":"");
         selectedVoiceMeta.setText(selectedVoiceOption.typeLabel()+" · "+("en".equals(selectedVoiceOption.language)?"English":"中文")+"\n"+selectedVoiceOption.description+"\n"+String.join(" / ",tags)+"\n"+capabilities);previewVoiceButton.setText(selectedVoiceOption.previewUri.isEmpty()&&!("clone".equals(selectedVoiceOption.kind)&&!selectedVoiceOption.sampleUri.isEmpty())?R.string.generate_and_play_preview:R.string.play_preview);previewVoiceButton.setEnabled(true);if(singingTagButton!=null)singingTagButton.setVisibility(selectedVoiceOption.singing?View.VISIBLE:View.GONE);
+        updateSoundstageSubtitle();
     }
 
     private void rememberVoice(String id){LinkedHashSet<String> next=new LinkedHashSet<>();next.add(id);next.addAll(getPreferencesStore().getStringSet("recent_voice_ids",new LinkedHashSet<>()));while(next.size()>8){String last="";for(String value:next)last=value;next.remove(last);}getPreferencesStore().edit().putStringSet("recent_voice_ids",next).apply();}
@@ -1405,7 +1824,9 @@ public class MainActivity extends Activity {
     private void saveDesignVoice(){
         String description=descriptionInput.getText().toString().trim();if(description.isEmpty()||designWarning.getVisibility()==View.VISIBLE){Toast.makeText(this,"请先填写有效的音色描述",Toast.LENGTH_SHORT).show();return;}
         for(MobileStore.Voice existing:mobileStore.listVoices())if("design".equals(existing.kind)&&description.equals(existing.value)){Toast.makeText(this,"相同的音色内容和提示词已经保存，无需重复创建。",Toast.LENGTH_LONG).show();return;}
-        MobileStore.Voice voice=new MobileStore.Voice();voice.id="design:"+java.util.UUID.randomUUID();voice.kind="design";voice.origin="user";voice.name=designRoleInput.getText().toString().trim().isEmpty()?"未命名音色":designRoleInput.getText().toString().trim();voice.description=description;voice.value=description;voice.language="zh";voice.gender=genderValue(designGenderInput.getText().toString());voice.tags=designTextureInput.getText()+","+designEmotionInput.getText()+","+designPaceInput.getText();voice.previewText=VoiceCatalog.CN_PREVIEW;voice.createdAt=System.currentTimeMillis();mobileStore.saveVoice(voice);refreshStudioVoices(voice.id);Toast.makeText(this,"设计音色已成功保存到音色库。",Toast.LENGTH_SHORT).show();
+        String customTags = designTagsInput != null ? normalizeTagCsv(designTagsInput.getText().toString()) : "";
+        String fallbackTags = normalizeTagCsv(designTextureInput.getText()+","+designEmotionInput.getText()+","+designPaceInput.getText());
+        MobileStore.Voice voice=new MobileStore.Voice();voice.id="design:"+java.util.UUID.randomUUID();voice.kind="design";voice.origin="user";voice.name=designRoleInput.getText().toString().trim().isEmpty()?"未命名音色":designRoleInput.getText().toString().trim();voice.description=description;voice.value=description;voice.language="zh";voice.gender=genderValue(designGenderInput.getText().toString());voice.tags=customTags.isEmpty()?fallbackTags:customTags;voice.previewText=VoiceCatalog.CN_PREVIEW;voice.createdAt=System.currentTimeMillis();mobileStore.saveVoice(voice);refreshStudioVoices(voice.id);Toast.makeText(this,"设计音色已成功保存到音色库。",Toast.LENGTH_SHORT).show();
     }
 
     private String genderValue(String value){String v=value.toLowerCase(Locale.ROOT);return v.contains("女")||v.contains("female")?"female":v.contains("男")||v.contains("male")?"male":"neutral";}
@@ -1414,7 +1835,8 @@ public class MainActivity extends Activity {
         String name=cloneNameInput.getText().toString().trim();if(cloneSampleUri==null||name.isEmpty()||!consentCheck.isChecked()){Toast.makeText(this,"请准备样本、填写名称并确认授权",Toast.LENGTH_SHORT).show();return;}
         try{
             String fingerprint=sampleFingerprint(cloneSampleUri,name,cloneNoteInput.getText().toString().trim(),clonePreviewTextInput.getText().toString().trim());for(MobileStore.Voice existing:mobileStore.listVoices())if("clone".equals(existing.kind)&&fingerprint.equals(existing.value)){Toast.makeText(this,"相同的声音样本、内容和提示词已经保存，无需重复创建。",Toast.LENGTH_LONG).show();return;}Uri privateUri=copyUriToPrivate(cloneSampleUri,"voices",name);
-            MobileStore.Voice voice=new MobileStore.Voice();voice.id="clone:"+java.util.UUID.randomUUID();voice.kind="clone";voice.origin="user";voice.name=name;voice.description=cloneNoteInput.getText().toString().trim();voice.value=fingerprint;voice.sampleUri=privateUri.toString();voice.language="zh";voice.gender="neutral";voice.tags="";voice.previewText=clonePreviewTextInput.getText().toString().trim();voice.authorized=true;voice.createdAt=System.currentTimeMillis();mobileStore.saveVoice(voice);refreshStudioVoices(voice.id);cloneSampleUri=null;cloneNameInput.setText("");cloneNoteInput.setText("");clonePreviewTextInput.setText(VoiceCatalog.CN_PREVIEW);consentCheck.setChecked(false);sampleName.setText(R.string.no_sample);updateCloneActions();Toast.makeText(this,"克隆音色已成功保存到音色库。",Toast.LENGTH_SHORT).show();
+            String customTags = cloneTagsInput != null ? normalizeTagCsv(cloneTagsInput.getText().toString()) : "";
+            MobileStore.Voice voice=new MobileStore.Voice();voice.id="clone:"+java.util.UUID.randomUUID();voice.kind="clone";voice.origin="user";voice.name=name;voice.description=cloneNoteInput.getText().toString().trim();voice.value=fingerprint;voice.sampleUri=privateUri.toString();voice.language="zh";voice.gender="neutral";voice.tags=customTags;voice.previewText=clonePreviewTextInput.getText().toString().trim();voice.authorized=true;voice.createdAt=System.currentTimeMillis();mobileStore.saveVoice(voice);refreshStudioVoices(voice.id);cloneSampleUri=null;cloneNameInput.setText("");cloneNoteInput.setText("");if(cloneTagsInput!=null)cloneTagsInput.setText("");clonePreviewTextInput.setText(VoiceCatalog.CN_PREVIEW);consentCheck.setChecked(false);sampleName.setText(R.string.no_sample);updateCloneActions();Toast.makeText(this,"克隆音色已成功保存到音色库。",Toast.LENGTH_SHORT).show();
         }catch(Exception error){Toast.makeText(this,errorMessage(error),Toast.LENGTH_LONG).show();}
     }
 
@@ -1583,11 +2005,37 @@ public class MainActivity extends Activity {
     private void addVoiceCard(VoiceCatalog.VoiceOption voice) {
         View card = getLayoutInflater().inflate(R.layout.voice_card, presetVoicesContainer, false);
         String initial=voice.name.trim().isEmpty()?"声":voice.name.trim().substring(0,1);
-        ((TextView) card.findViewById(R.id.voice_initial)).setText(initial);
+        TextView initialView = card.findViewById(R.id.voice_initial);
+        TextView kindView = card.findViewById(R.id.voice_kind);
+        initialView.setText(initial);
         ((TextView) card.findViewById(R.id.voice_name)).setText(voice.name);
-        ((TextView) card.findViewById(R.id.voice_kind)).setText(voice.typeLabel());
+        kindView.setText(voice.typeLabel());
+        // 4 色音色分类区分（官方预置紫 / 内置设计绿 / 授权克隆蓝 / 我的设计琥珀）
+        int toneFg, toneBg;
+        if ("clone".equals(voice.kind)) {
+            toneFg = getColor(R.color.sky);
+            toneBg = getColor(R.color.sky_soft);
+        } else if ("builtin".equals(voice.origin)) {
+            toneFg = getColor(R.color.mint_dark);
+            toneBg = getColor(R.color.success_soft);
+        } else if ("official".equals(voice.origin)) {
+            toneFg = themePrimaryColor();
+            toneBg = getColor(R.color.iris_soft);
+        } else {
+            toneFg = getColor(R.color.ochre);
+            toneBg = getColor(R.color.ochre_soft);
+        }
+        int toneStroke = android.graphics.Color.argb(95, android.graphics.Color.red(toneFg), android.graphics.Color.green(toneFg), android.graphics.Color.blue(toneFg));
+        initialView.setBackground(roundedSurface(toneBg, toneStroke, 13));
+        initialView.setTextColor(toneFg);
+        kindView.setBackground(roundedSurface(toneBg, toneStroke, 8));
+        kindView.setTextColor(toneFg);
+
         ((TextView) card.findViewById(R.id.voice_desc)).setText(voice.description);
-        String meta=String.join(" · ",VoiceCatalog.tags(voice))+(voice.tags.isEmpty()?"":"\n")+("en".equals(voice.language)?"English":"中文")+(voice.authorized?" · 授权已确认":"");((TextView)card.findViewById(R.id.voice_meta)).setText(meta);
+        List<String> tagList = VoiceCatalog.tags(voice);
+        if (tagList.size() > 6) tagList = tagList.subList(0, 6);
+        String meta = (tagList.isEmpty() ? "" : String.join(" · ", tagList) + "\n") + ("en".equals(voice.language) ? "English" : "中文") + (voice.authorized ? " · 授权已确认" : "");
+        ((TextView) card.findViewById(R.id.voice_meta)).setText(meta);
         Button favorite = card.findViewById(R.id.favorite_voice_button);
         favorite.setText(voice.favorite ? R.string.voice_favorited : R.string.voice_favorite);
         favorite.setOnClickListener(view -> {
@@ -1612,8 +2060,9 @@ public class MainActivity extends Activity {
         LinearLayout fields=new LinearLayout(this);fields.setOrientation(LinearLayout.VERTICAL);int pad=(int)(20*getResources().getDisplayMetrics().density);fields.setPadding(pad,0,pad,0);
         EditText name=new EditText(this);name.setHint("音色名称");name.setSingleLine(true);name.setFilters(new android.text.InputFilter[]{new android.text.InputFilter.LengthFilter(80)});name.setText(voice.name);fields.addView(name,new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT,LinearLayout.LayoutParams.WRAP_CONTENT));
         EditText note=new EditText(this);note.setHint("使用备注");note.setFilters(new android.text.InputFilter[]{new android.text.InputFilter.LengthFilter(800)});note.setMinLines(3);note.setGravity(android.view.Gravity.TOP);note.setText(voice.description);fields.addView(note,new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT,LinearLayout.LayoutParams.WRAP_CONTENT));
-        AlertDialog dialog=new AlertDialog.Builder(this).setTitle("修改名称与备注").setView(fields).setNegativeButton("取消",null).setPositiveButton("保存",null).create();
-        dialog.setOnShowListener(ignored->dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(view->{String nextName=name.getText().toString().trim();if(nextName.isEmpty()){name.setError("请输入音色名称");return;}String nextNote=note.getText().toString().trim();if("design".equals(voice.kind)&&!nextNote.equals(voice.description)&&!voice.previewUri.isEmpty())deletePrivateUri(voice.previewUri);mobileStore.updateVoiceMetadata(voice.id,nextName,nextNote);dialog.dismiss();loadLibraryPage();refreshStudioVoices(voice.id);Toast.makeText(this,"音色名称和备注已更新",Toast.LENGTH_SHORT).show();}));dialog.show();
+        EditText tagsEdit=new EditText(this);tagsEdit.setHint("音色标签（逗号分隔，如：温柔, 叙事，最多 8 个）");tagsEdit.setSingleLine(true);tagsEdit.setText(voice.tags==null?"":voice.tags.replace(",",", "));fields.addView(tagsEdit,new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT,LinearLayout.LayoutParams.WRAP_CONTENT));
+        AlertDialog dialog=new AlertDialog.Builder(this).setTitle("修改名称、备注与标签").setView(fields).setNegativeButton("取消",null).setPositiveButton("保存",null).create();
+        dialog.setOnShowListener(ignored->dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(view->{String nextName=name.getText().toString().trim();if(nextName.isEmpty()){name.setError("请输入音色名称");return;}String nextNote=note.getText().toString().trim();String nextTags=normalizeTagCsv(tagsEdit.getText().toString());if("design".equals(voice.kind)&&!nextNote.equals(voice.description)&&!voice.previewUri.isEmpty())deletePrivateUri(voice.previewUri);mobileStore.updateVoiceMetadata(voice.id,nextName,nextNote,nextTags);dialog.dismiss();loadLibraryPage();refreshStudioVoices(voice.id);Toast.makeText(this,"音色信息与标签已更新",Toast.LENGTH_SHORT).show();}));dialog.show();
     }
 
     private void deletePrivateUri(String value){if(value==null||value.isEmpty())return;try{Uri uri=Uri.parse(value);if("file".equals(uri.getScheme())){File file=new File(uri.getPath());if(file.getAbsolutePath().startsWith(getFilesDir().getAbsolutePath()))file.delete();}}catch(Exception ignored){}}
@@ -1700,7 +2149,7 @@ public class MainActivity extends Activity {
     private String modeLabel(String mode){return "preset".equals(mode)||"预置合成".equals(mode)?"官方预置":"design".equals(mode)||"音色设计".equals(mode)?"设计音色":"克隆音色";}
 
     private void chooseHistoryDate(){
-        java.util.Calendar now=java.util.Calendar.getInstance();new android.app.DatePickerDialog(this,(view,year,month,day)->{java.util.Calendar start=java.util.Calendar.getInstance();start.set(year,month,day,0,0,0);start.set(java.util.Calendar.MILLISECOND,0);historyDateFrom=start.getTimeInMillis();historyDateTo=historyDateFrom+86400000L-1;historyDateButton.setText(new SimpleDateFormat("yyyy-MM-dd",Locale.getDefault()).format(new Date(historyDateFrom)));selectedHistoryIds.clear();loadHistoryPage();},now.get(java.util.Calendar.YEAR),now.get(java.util.Calendar.MONTH),now.get(java.util.Calendar.DAY_OF_MONTH)).show();
+        java.util.Calendar now=java.util.Calendar.getInstance();new android.app.DatePickerDialog(this,(view,year,month,day)->{java.util.Calendar start=java.util.Calendar.getInstance();start.set(year,month,day,0,0,0);start.set(java.util.Calendar.MILLISECOND,0);historyDateFrom=start.getTimeInMillis();historyDateTo=historyDateFrom+86400000L-1;historyDateButton.setText(new SimpleDateFormat("yyyy年M月d日",Locale.getDefault()).format(new Date(historyDateFrom)));selectedHistoryIds.clear();loadHistoryPage();},now.get(java.util.Calendar.YEAR),now.get(java.util.Calendar.MONTH),now.get(java.util.Calendar.DAY_OF_MONTH)).show();
         historyDateButton.setOnLongClickListener(v->{historyDateFrom=0;historyDateTo=0;historyDateButton.setText(R.string.history_all_dates);loadHistoryPage();return true;});
     }
 
@@ -1811,7 +2260,7 @@ public class MainActivity extends Activity {
                 long mediaId = c.getLong(0); Uri uri = Uri.withAppendedPath(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, String.valueOf(mediaId));
                 if (mobileStore.hasUri(uri.toString())) continue;
                 MobileStore.Generation g = new MobileStore.Generation(); g.id="media:"+mediaId; g.uri=uri.toString(); g.fileName=c.getString(1);
-                g.text="由旧版声屿生成的音频"; g.direction=""; g.voiceName="历史音频"; g.mode="preset"; g.source="official"; g.status="completed"; g.model="MiMo TTS";
+                g.text="由旧版声屿生成的音频"; g.direction=""; g.voiceName="历史音频"; g.mode="preset"; g.source="official"; g.status="completed"; g.model="TTS";
                 String mime=c.getString(4); g.format=mime != null && mime.contains("mpeg") ? "mp3" : "wav"; g.size=c.getLong(2); g.elapsedMs=0;
                 g.createdAt=c.getLong(3)*1000L; mobileStore.addGeneration(g);
             }
@@ -1891,15 +2340,30 @@ public class MainActivity extends Activity {
     private int themePrimaryColor(){
         String theme=pendingTheme;boolean dark=isDarkMode();
         // 深色模式下强调色使用浅色变体，保证在深底上可读。
-        if(dark)return android.graphics.Color.parseColor("ocean".equals(theme)?"#4F9BEA":"forest".equals(theme)?"#3BA586":"amber".equals(theme)?"#D9913C":"#8F80F5");
-        return android.graphics.Color.parseColor("ocean".equals(theme)?"#2879D7":"forest".equals(theme)?"#278368":"amber".equals(theme)?"#C47724":"#6C5CE7");
+        if(dark)return android.graphics.Color.parseColor("ocean".equals(theme)?"#60A5FA":"forest".equals(theme)?"#34D399":"amber".equals(theme)?"#F59E0B":"#8B7CF6");
+        return android.graphics.Color.parseColor("ocean".equals(theme)?"#2563EB":"forest".equals(theme)?"#0F766E":"amber".equals(theme)?"#C26D18":"#6C5CE7");
     }
     private int themeSoftColor(int primary){return android.graphics.Color.argb(28,android.graphics.Color.red(primary),android.graphics.Color.green(primary),android.graphics.Color.blue(primary));}
     private void styleNavButton(Button button,boolean active,int primary,int soft){if(button==null)return;android.graphics.drawable.GradientDrawable background=new android.graphics.drawable.GradientDrawable();background.setColor(active?soft:android.graphics.Color.TRANSPARENT);background.setCornerRadius(13*getResources().getDisplayMetrics().density);button.setBackground(background);button.setBackgroundTintList(null);int tint=active?primary:getColor(R.color.muted);button.setTextColor(tint);button.setCompoundDrawableTintList(android.content.res.ColorStateList.valueOf(tint));}
     private int mixWithWhite(int color,float amount){return android.graphics.Color.rgb((int)(android.graphics.Color.red(color)*(1-amount)+255*amount),(int)(android.graphics.Color.green(color)*(1-amount)+255*amount),(int)(android.graphics.Color.blue(color)*(1-amount)+255*amount));}
     private android.graphics.drawable.GradientDrawable roundedSurface(int fill,int stroke,float radius){android.graphics.drawable.GradientDrawable shape=new android.graphics.drawable.GradientDrawable();shape.setColor(fill);shape.setCornerRadius(radius*getResources().getDisplayMetrics().density);if(stroke!=android.graphics.Color.TRANSPARENT)shape.setStroke((int)getResources().getDisplayMetrics().density,stroke);return shape;}
     private android.graphics.drawable.StateListDrawable secondarySurface(int primary,int soft){android.graphics.drawable.StateListDrawable states=new android.graphics.drawable.StateListDrawable();states.addState(new int[]{android.R.attr.state_pressed},roundedSurface(soft,mixWithWhite(primary,.38f),11));states.addState(new int[]{},roundedSurface(getColor(R.color.surface),mixWithWhite(primary,.58f),11));return states;}
-    private void styleModeTabs(int primary,int soft){int selected=modeGroup.getCheckedRadioButtonId();int[] ids={R.id.mode_preset,R.id.mode_design,R.id.mode_clone};for(int id:ids){android.widget.RadioButton tab=findViewById(id);boolean active=id==selected;tab.setBackground(roundedSurface(active?soft:android.graphics.Color.TRANSPARENT,active?mixWithWhite(primary,.48f):android.graphics.Color.TRANSPARENT,11));tab.setCompoundDrawableTintList(android.content.res.ColorStateList.valueOf(primary));}}
+    private void styleModeTabs(int primary,int soft){
+        int selected=modeGroup.getCheckedRadioButtonId();
+        int[] ids={R.id.mode_preset,R.id.mode_design,R.id.mode_clone};
+        int[] accents={primary, getColor(R.color.sky), getColor(R.color.mint_dark)};
+        int[] softs={soft, getColor(R.color.sky_soft), getColor(R.color.success_soft)};
+        for(int idx=0;idx<ids.length;idx++){
+            int id=ids[idx];
+            android.widget.RadioButton tab=findViewById(id);
+            boolean active=id==selected;
+            int acc=accents[idx];
+            int bg=softs[idx];
+            int stroke=android.graphics.Color.argb(110,android.graphics.Color.red(acc),android.graphics.Color.green(acc),android.graphics.Color.blue(acc));
+            tab.setBackground(roundedSurface(active?bg:android.graphics.Color.TRANSPARENT,active?stroke:android.graphics.Color.TRANSPARENT,11));
+            tab.setCompoundDrawableTintList(android.content.res.ColorStateList.valueOf(acc));
+        }
+    }
 
     private void applyThemeColors(View view,int primary,int soft){
         if(view instanceof TextView){TextView text=(TextView)view;Integer base=baseTextColors.get(text);if(base==null){base=text.getCurrentTextColor();baseTextColors.put(text,base);}if(base==getColor(R.color.iris)||base==getColor(R.color.iris_hover)){text.setTextColor(primary);if(text instanceof Button)((Button)text).setCompoundDrawableTintList(android.content.res.ColorStateList.valueOf(primary));}}
@@ -1949,7 +2413,7 @@ public class MainActivity extends Activity {
         }
         settingsTestConnectionButton.setEnabled(false);
         settingsConnectionProbe.setVisibility(View.VISIBLE);
-        settingsConnectionProbe.setText("正在测试 MiMo 连接…");
+        settingsConnectionProbe.setText("正在测试模型服务连接…");
         settingsConnectionProbe.setTextColor(getColor(R.color.muted));
         executor.execute(() -> {
             try {
@@ -1966,7 +2430,7 @@ public class MainActivity extends Activity {
                         }
                     }
                 }
-                String summary = available.isEmpty() ? "MiMo API 可用" : "MiMo API 可用 · " + String.join(" / ", available);
+                String summary = available.isEmpty() ? "模型服务 API 可用" : "模型服务 API 可用 · 已就绪 " + available.size() + " 个模型";
                 runOnUiThread(() -> {
                     settingsTestConnectionButton.setEnabled(true);
                     settingsConnectionProbe.setText(summary);
@@ -2039,7 +2503,7 @@ public class MainActivity extends Activity {
             apiKeyInput.setHint(R.string.api_key_saved_hint);
         }
         String key = securePreferences.getApiKey();
-        if (key.isEmpty()) throw new IllegalArgumentException("请先填写 MiMo API Key。");
+        if (key.isEmpty()) throw new IllegalArgumentException("请先填写 API Key。");
         getPreferencesStore().edit().putString("api_base", base).apply();
         return key;
     }
@@ -2206,8 +2670,44 @@ public class MainActivity extends Activity {
         MobileStore.GenerationFilter filter=new MobileStore.GenerationFilter();
         filter.status="completed";
         if(currentProject!=null&&!currentProject.id.isEmpty())filter.projectId=currentProject.id;
-        List<MobileStore.Generation> items=mobileStore.listGenerations(filter);if(items.size()>5)items=items.subList(0,5);recentVersionsEmpty.setVisibility(items.isEmpty()?View.VISIBLE:View.GONE);
-        for(MobileStore.Generation item:items){LinearLayout row=new LinearLayout(this);row.setOrientation(LinearLayout.VERTICAL);row.setPadding(8,8,8,12);CheckBox select=new CheckBox(this);select.setText(item.voiceName+" · "+new SimpleDateFormat("HH:mm",Locale.getDefault()).format(new Date(item.createdAt)));select.setChecked(comparisonIds.contains(item.id));select.setOnCheckedChangeListener((button,checked)->{if(checked){if(comparisonIds.size()>=2){button.setChecked(false);Toast.makeText(this,"最多选择 2 个版本",Toast.LENGTH_SHORT).show();return;}comparisonIds.add(item.id);}else comparisonIds.remove(item.id);renderComparison();});row.addView(select);LinearLayout actions=new LinearLayout(this);actions.setOrientation(LinearLayout.HORIZONTAL);Button play=new Button(this);play.setText(R.string.play_audio);play.setAllCaps(false);play.setOnClickListener(v->startPlayback(Uri.parse(item.uri)));Button copy=new Button(this);copy.setText(R.string.copy_configuration);copy.setAllCaps(false);copy.setOnClickListener(v->copyGenerationConfiguration(item));Button download=new Button(this);download.setText(R.string.download);download.setAllCaps(false);download.setOnClickListener(v->requestDownload(Uri.parse(item.uri),item.format,item.fileName));Button regenerate=new Button(this);regenerate.setText(R.string.studio_regenerate);regenerate.setAllCaps(false);regenerate.setOnClickListener(v->regenerateGeneration(item));actions.addView(play,new LinearLayout.LayoutParams(0,LinearLayout.LayoutParams.WRAP_CONTENT,1));actions.addView(copy,new LinearLayout.LayoutParams(0,LinearLayout.LayoutParams.WRAP_CONTENT,1));actions.addView(download,new LinearLayout.LayoutParams(0,LinearLayout.LayoutParams.WRAP_CONTENT,1));actions.addView(regenerate,new LinearLayout.LayoutParams(0,LinearLayout.LayoutParams.WRAP_CONTENT,1));row.addView(actions);recentVersionsContainer.addView(row);}
+        List<MobileStore.Generation> items=mobileStore.listGenerations(filter);if(items.size()>8)items=items.subList(0,8);recentVersionsEmpty.setVisibility(items.isEmpty()?View.VISIBLE:View.GONE);
+        float d = getResources().getDisplayMetrics().density;
+        for(MobileStore.Generation item:items){
+            LinearLayout row=new LinearLayout(this);row.setOrientation(LinearLayout.VERTICAL);
+            row.setBackground(roundedSurface(getColor(R.color.surface_muted),getColor(R.color.border),11));
+            int p=(int)(10*d);row.setPadding(p,p,p,p);
+            LinearLayout.LayoutParams rlp=new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT,LinearLayout.LayoutParams.WRAP_CONTENT);
+            rlp.setMargins(0,0,0,(int)(8*d));row.setLayoutParams(rlp);
+            CheckBox select=new CheckBox(this);
+            String dur=item.durationMs>0?String.format(Locale.getDefault()," · %.1fs",item.durationMs/1000f):"";
+            select.setText(item.voiceName+" · "+item.format.toUpperCase(Locale.ROOT)+dur+" · "+new SimpleDateFormat("HH:mm",Locale.getDefault()).format(new Date(item.createdAt)));
+            select.setChecked(comparisonIds.contains(item.id));
+            select.setOnCheckedChangeListener((button,checked)->{if(checked){if(comparisonIds.size()>=2){button.setChecked(false);Toast.makeText(this,"最多选择 2 个版本",Toast.LENGTH_SHORT).show();return;}comparisonIds.add(item.id);}else comparisonIds.remove(item.id);renderComparison();});
+            row.addView(select);
+            if(item.text!=null&&!item.text.trim().isEmpty()){
+                TextView excerpt=new TextView(this);
+                excerpt.setText(item.text.trim());
+                excerpt.setMaxLines(2);
+                excerpt.setEllipsize(android.text.TextUtils.TruncateAt.END);
+                excerpt.setTextColor(getColor(R.color.muted));
+                excerpt.setTextSize(12);
+                excerpt.setPadding((int)(6*d),0,(int)(6*d),(int)(6*d));
+                excerpt.setOnClickListener(v->showGenerationDetail(item));
+                row.addView(excerpt);
+            }
+            LinearLayout actions=new LinearLayout(this);actions.setOrientation(LinearLayout.HORIZONTAL);
+            Button play=new Button(this);play.setText(R.string.play_audio);play.setTextSize(11);play.setAllCaps(false);play.setOnClickListener(v->startPlayback(Uri.parse(item.uri)));
+            Button detail=new Button(this);detail.setText("详情");detail.setTextSize(11);detail.setAllCaps(false);detail.setOnClickListener(v->showGenerationDetail(item));
+            Button copy=new Button(this);copy.setText(R.string.copy_configuration);copy.setTextSize(11);copy.setAllCaps(false);copy.setOnClickListener(v->copyGenerationConfiguration(item));
+            Button download=new Button(this);download.setText(R.string.download);download.setTextSize(11);download.setAllCaps(false);download.setOnClickListener(v->requestDownload(Uri.parse(item.uri),item.format,item.fileName));
+            Button regenerate=new Button(this);regenerate.setText(R.string.studio_regenerate);regenerate.setTextSize(11);regenerate.setAllCaps(false);regenerate.setOnClickListener(v->regenerateGeneration(item));
+            actions.addView(play,new LinearLayout.LayoutParams(0,LinearLayout.LayoutParams.WRAP_CONTENT,1));
+            actions.addView(detail,new LinearLayout.LayoutParams(0,LinearLayout.LayoutParams.WRAP_CONTENT,1));
+            actions.addView(copy,new LinearLayout.LayoutParams(0,LinearLayout.LayoutParams.WRAP_CONTENT,1.1f));
+            actions.addView(download,new LinearLayout.LayoutParams(0,LinearLayout.LayoutParams.WRAP_CONTENT,1));
+            actions.addView(regenerate,new LinearLayout.LayoutParams(0,LinearLayout.LayoutParams.WRAP_CONTENT,1.1f));
+            row.addView(actions);recentVersionsContainer.addView(row);
+        }
         renderComparison();
         applyAppearance();
     }
@@ -2311,7 +2811,7 @@ public class MainActivity extends Activity {
             byte[] buffer = new byte[8192];
             int read;
             while ((read = source.read(buffer)) != -1) {
-                if (output.size() + read > 32 * 1024 * 1024) throw new IOException("MiMo 响应超过大小限制。");
+                if (output.size() + read > 32 * 1024 * 1024) throw new IOException("语音服务响应超过大小限制。");
                 output.write(buffer, 0, read);
             }
             return output.toByteArray();
@@ -2465,21 +2965,21 @@ public class MainActivity extends Activity {
     }
 
     private String errorMessage(Exception error) {
-        if (error instanceof java.net.SocketTimeoutException) return "MiMo 请求超时，请检查网络后重试。";
-        if (error instanceof java.net.UnknownHostException) return "无法连接 MiMo，请检查手机网络。";
-        return error.getMessage() == null ? "请求 MiMo 失败，请稍后重试。" : error.getMessage();
+        if (error instanceof java.net.SocketTimeoutException) return "请求超时，请检查网络后重试。";
+        if (error instanceof java.net.UnknownHostException) return "无法连接语音服务，请检查手机网络。";
+        return error.getMessage() == null ? "请求语音服务失败，请稍后重试。" : error.getMessage();
     }
 
     private String friendlyError(int status) {
         switch (status) {
-            case 400: return "请求参数不符合 MiMo 接口要求。";
-            case 401: return "MiMo API Key 无效或与 Base URL 不匹配。";
-            case 402: return "MiMo 账户余额或套餐额度不足。";
+            case 400: return "请求参数不符合接口要求。";
+            case 401: return "API Key 无效或与 Base URL 不匹配。";
+            case 402: return "账户余额或套餐额度不足。";
             case 403: return "当前 API Key 无权访问该模型。";
             case 421: return "内容被安全策略拦截，请调整文本或音频样本。";
             case 429: return "请求过于频繁或额度已用尽，请稍后重试。";
-            case 500: case 502: case 503: case 504: return "MiMo 服务暂时异常，请稍后重试。";
-            default: return "MiMo 请求失败（" + status + "）。";
+            case 500: case 502: case 503: case 504: return "语音服务暂时异常，请稍后重试。";
+            default: return "请求失败（" + status + "）。";
         }
     }
 

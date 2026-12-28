@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { strToU8, zipSync } from "fflate";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
-import { applyRoleTemplate, parseDialogue } from "@/lib/script-dialogue";
+import { applyRoleTemplate, formatStructuredScript, parseDialogue, parseStructuredScript } from "@/lib/script-dialogue";
 import type { ScriptSegment } from "@/lib/types";
 
 let dataRoot: string;
@@ -34,6 +34,57 @@ describe("多角色脚本", () => {
     const result = applyRoleTemplate(segments, "旁白", "new", "");
     expect(result.slice(0, 3)).toEqual(segments.slice(0, 3));
     expect(result[3]).toMatchObject({ role: "旁白", voiceAssetId: "new", generationId: null, audioUrl: null });
+  });
+
+  it("支持 YAML Frontmatter + 剧本正文、简写头部与单句括号导演覆写，并可无损导出", () => {
+    const voices = [
+      { id: "v-bt", name: "冰糖" },
+      { id: "v-bh", name: "白桦" },
+      { id: "v-ml", name: "茉莉" },
+    ];
+    const yamlScript = [
+      "---",
+      "pause: 450ms",
+      "voices:",
+      "  旁白:",
+      "    voice: 冰糖",
+      "    direction: 温暖舒缓",
+      "  旅人: 白桦 | 沉稳低沉",
+      "  小女孩: 茉莉",
+      "---",
+      "",
+      "旁白：海风吹过。",
+      "旅人：渡轮靠岸了。",
+      "小女孩：今天风真舒服！",
+      "小女孩（压低声音）：快看那边！",
+    ].join("\n");
+
+    const parsed = parseStructuredScript(yamlScript, voices, "v-bt");
+    expect(parsed.pauseMs).toBe(450);
+    expect(parsed.roles).toHaveLength(3);
+    expect(parsed.roles[0]).toMatchObject({ role: "旁白", voiceAssetId: "v-bt", autoMatched: true, direction: "温暖舒缓" });
+    expect(parsed.roles[1]).toMatchObject({ role: "旅人", voiceAssetId: "v-bh", autoMatched: true, direction: "沉稳低沉" });
+    expect(parsed.segments).toEqual([
+      { role: "旁白", voiceAssetId: "v-bt", direction: "温暖舒缓", text: "海风吹过。" },
+      { role: "旅人", voiceAssetId: "v-bh", direction: "沉稳低沉", text: "渡轮靠岸了。" },
+      { role: "小女孩", voiceAssetId: "v-ml", direction: "", text: "今天风真舒服！" },
+      { role: "小女孩", voiceAssetId: "v-ml", direction: "压低声音", text: "快看那边！" },
+    ]);
+
+    const shorthand = parseStructuredScript("旁白 = 冰糖 | 轻柔\n旅人：白桦\n\n旁白：开始。\n旅人：收到。", voices, "v-ml");
+    expect(shorthand.segments).toEqual([
+      { role: "旁白", voiceAssetId: "v-bt", direction: "轻柔", text: "开始。" },
+      { role: "旅人", voiceAssetId: "v-bh", direction: "", text: "收到。" },
+    ]);
+
+    const exported = formatStructuredScript(
+      parsed.segments.map((s, i) => ({ ...s, id: String(i), pauseMs: 450 })),
+      voices,
+      450,
+    );
+    expect(exported).toContain("pause: 450ms");
+    expect(exported).toContain("voice: 冰糖");
+    expect(exported).toContain("小女孩（压低声音）：快看那边！");
   });
 
 

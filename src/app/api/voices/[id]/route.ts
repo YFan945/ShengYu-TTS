@@ -12,6 +12,7 @@ const patchSchema = z.object({
   favorite: z.boolean().optional(),
   name: z.string().optional(),
   description: z.string().optional(),
+  tags: z.array(z.string().trim().min(1).max(20)).max(8).optional(),
 });
 
 export const PATCH = localApi(async function PATCH(request: Request, { params }: { params: Promise<{ id: string }> }) {
@@ -21,10 +22,14 @@ export const PATCH = localApi(async function PATCH(request: Request, { params }:
   const body = parsed.data;
   const current = (await db.select().from(voiceAssets).where(eq(voiceAssets.id, id)).limit(1))[0];
   if (!current) return NextResponse.json({ error: "音色不存在" }, { status: 404 });
-  const values: { favorite?: boolean; name?: string; description?: string; previewAudioPath?: string | null; updatedAt?: number } = {};
+  const values: { favorite?: boolean; name?: string; description?: string; tagsJson?: string; previewAudioPath?: string | null; updatedAt?: number } = {};
   let stalePreviewPath: string | null = null;
   if (typeof body.favorite === "boolean") values.favorite = body.favorite;
   if (typeof body.name === "string" && body.name.trim() && !current.protected) values.name = body.name.trim().slice(0, 80);
+  if (Array.isArray(body.tags) && !current.protected) {
+    const cleanedTags = Array.from(new Set(body.tags.map((t) => t.trim()).filter(Boolean))).slice(0, 8);
+    values.tagsJson = JSON.stringify(cleanedTags);
+  }
   if (typeof body.description === "string" && !current.protected) {
     const nextDescription = body.description.trim().slice(0, 800);
     values.description = nextDescription;

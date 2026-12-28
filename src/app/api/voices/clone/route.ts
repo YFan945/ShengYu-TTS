@@ -22,6 +22,23 @@ export const POST = localApi(async function POST(request: Request) {
   const description = String(form.get("description") || "").trim();
   const previewText = String(form.get("previewText") || "").trim() || "你好，这里是声屿。愿这段声音，为你的故事带来恰到好处的温度。";
   const consent = form.get("consent") === "true";
+  let tags: string[] = [];
+  const rawTags = form.get("tags");
+  if (typeof rawTags === "string" && rawTags.trim()) {
+    try {
+      const parsed = JSON.parse(rawTags);
+      if (Array.isArray(parsed)) {
+        tags = Array.from(
+          new Set(
+            parsed
+              .filter((item): item is string => typeof item === "string")
+              .map((item) => item.trim().slice(0, 20))
+              .filter(Boolean),
+          ),
+        ).slice(0, 8);
+      }
+    } catch { /* ignore invalid tags payload */ }
+  }
   if (!(file instanceof File) || !name) return NextResponse.json({ error: "请选择样本并填写音色名称" }, { status: 400 });
   if (file.size > MAX_UPLOAD_BYTES) return NextResponse.json({ error: "样本文件过大，请上传更短的音频" }, { status: 413 });
   if (name.length > 80 || description.length > 4000 || previewText.length > 16000) return NextResponse.json({ error: "音色名称、备注或试听文案过长" }, { status: 400 });
@@ -68,10 +85,10 @@ export const POST = localApi(async function POST(request: Request) {
     samplePath = await saveVoiceSample(id, `sample${kind.extension}`, bytes);
     const now = Date.now();
     db.transaction((tx) => {
-      tx.insert(voiceAssets).values({ id, kind: "clone", name: normalizeVoiceText(name).slice(0, 80), description: normalizeVoiceText(description).slice(0, 800), samplePath, mimeType: kind.mime, authorized: true, favorite: false, origin: "user", language: "zh", gender: "neutral", tagsJson: "[]", previewText: normalizeVoiceText(previewText), protected: false, createdAt: now, updatedAt: now }).run();
+      tx.insert(voiceAssets).values({ id, kind: "clone", name: normalizeVoiceText(name).slice(0, 80), description: normalizeVoiceText(description).slice(0, 800), samplePath, mimeType: kind.mime, authorized: true, favorite: false, origin: "user", language: "zh", gender: "neutral", tagsJson: JSON.stringify(tags), previewText: normalizeVoiceText(previewText), protected: false, createdAt: now, updatedAt: now }).run();
       tx.insert(consentRecords).values({ id: crypto.randomUUID(), voiceAssetId: id, statementVersion: "voice-consent-v1", confirmedAt: now }).run();
     });
-    return NextResponse.json({ id, kind: "clone", name, description, mimeType: kind.mime, authorized: true, createdAt: now }, { status: 201 });
+    return NextResponse.json({ id, kind: "clone", name, description, tags, mimeType: kind.mime, authorized: true, createdAt: now }, { status: 201 });
   } catch (error) {
     await deleteDataFile(samplePath);
     return NextResponse.json({ error: error instanceof Error ? error.message : "保存克隆音色失败" }, { status: 500 });

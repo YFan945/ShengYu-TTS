@@ -1,4 +1,4 @@
-const { app, autoUpdater: electronAutoUpdater, BrowserWindow, Menu, Tray, dialog, nativeImage, nativeTheme, shell } = require("electron");
+const { app, autoUpdater: electronAutoUpdater, BrowserWindow, Menu, Notification, Tray, dialog, ipcMain, nativeImage, nativeTheme, shell } = require("electron");
 const { spawn } = require("node:child_process");
 const { createServer } = require("node:net");
 const { existsSync, mkdirSync, readFileSync, writeFileSync, appendFileSync } = require("node:fs");
@@ -42,6 +42,7 @@ function configureUserDataPath() {
 
 configureUserDataPath();
 app.setName("ShengYu Voice Studio");
+if (process.platform === "win32") app.setAppUserModelId("com.shengyu.voice-studio");
 
 let mainWindow = null;
 let serverProcess = null;
@@ -79,6 +80,18 @@ function showMainWindow() {
   if (mainWindow.isMinimized()) mainWindow.restore();
   mainWindow.show();
   mainWindow.focus();
+}
+
+function showAudioNotification(title, body) {
+  if (!Notification.isSupported()) return;
+  const notification = new Notification({
+    title,
+    body,
+    icon: path.join(__dirname, "build", "icon.png"),
+  });
+  notification.on("click", showMainWindow);
+  notification.on("failed", (_event, error) => log("音频完成通知发送失败：" + error));
+  notification.show();
 }
 
 function ensureTray() {
@@ -311,14 +324,21 @@ async function createWindow() {
     minWidth: 390,
     minHeight: 680,
     show: false,
-    backgroundColor: initialDark ? "#14161C" : "#F6F7FB",
+    backgroundColor: initialDark ? "#0D0F14" : "#F8F9FB",
     title: "ShengYu Voice Studio",
     icon: path.join(__dirname, "build", "icon.png"),
     webPreferences: {
+      preload: path.join(__dirname, "preload.cjs"),
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: true,
     },
+  });
+  ipcMain.on("audio-complete", (event, title, body) => {
+    if (!mainWindow || event.sender !== mainWindow.webContents || event.senderFrame !== mainWindow.webContents.mainFrame) return;
+    if (!event.senderFrame.url.startsWith(url + "/") || mainWindow.isFocused()) return;
+    if (typeof title !== "string" || typeof body !== "string") return;
+    showAudioNotification(title.slice(0, 60), body.slice(0, 180));
   });
   const keepLocal = (event, target) => {
     try {
@@ -344,17 +364,17 @@ async function createWindow() {
   if (!process.env.MIMO_API_KEY) {
     const result = await dialog.showMessageBox(mainWindow, {
       type: "info",
-      title: "配置 MiMo API Key",
-      message: "声屿已经可以使用，但生成真实音频前需要配置 MiMo API Key。",
-      detail: "可在 MiMo 控制台登录并创建密钥，再回到声屿设置粘贴保存。",
-      buttons: ["前往设置", "前往 MiMo 控制台", "打开配置文件位置", "稍后配置"],
+      title: "配置语音服务 API Key",
+      message: "声屿已经可以使用，但生成真实音频前需要配置语音服务 API Key。",
+      detail: "可在 API 控制台登录并创建密钥，再回到声屿设置粘贴保存。",
+      buttons: ["前往设置", "前往 API 控制台", "打开配置文件位置", "稍后配置"],
       defaultId: 0,
       cancelId: 3,
     });
     if (result.response === 0 || result.response === 1) {
       if (result.response === 1) {
         await shell.openExternal(MIMO_CONSOLE_URL).catch(() => {
-          dialog.showErrorBox("无法打开 MiMo 控制台", MIMO_CONSOLE_URL);
+          dialog.showErrorBox("无法打开 API 控制台", MIMO_CONSOLE_URL);
         });
       }
       await mainWindow?.loadURL(url + "/settings");

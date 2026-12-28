@@ -38,7 +38,7 @@
                     android:layout_weight="1"
                     android:orientation="vertical">
                     <TextView android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="@string/app_name" android:textColor="@color/ink" android:textSize="20sp" android:textStyle="bold" />
-                    <TextView android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="MiMo Voice Studio" android:textAllCaps="true" android:textColor="@color/muted" android:textSize="10sp" />
+                    <TextView android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="Voice Studio" android:textAllCaps="true" android:textColor="@color/muted" android:textSize="10sp" />
                 </LinearLayout>
                 <Button
                     android:id="@+id/setup_back_button"
@@ -89,7 +89,7 @@
                         <TextView style="@style/SectionHint" android:text="@string/cloud_settings_hint" />
                     </LinearLayout>
                 </LinearLayout>
-                <TextView style="@style/FieldLabel" android:layout_marginTop="20dp" android:text="MiMo API Key" />
+                <TextView style="@style/FieldLabel" android:layout_marginTop="20dp" android:text="API Key" />
                 <EditText
                     android:id="@+id/api_key_input"
                     style="@style/Field"
@@ -240,6 +240,10 @@
                         android:orientation="vertical"
                         android:visibility="gone">
                         <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="horizontal">
+                            <Button android:id="@+id/segments_import_button" style="@style/PrimaryButton" android:layout_width="0dp" android:layout_weight="1.2" android:text="导入长文本脚本" android:textSize="12sp" />
+                            <Button android:id="@+id/segments_export_script_button" style="@style/SecondaryButton" android:layout_width="0dp" android:layout_weight="0.8" android:layout_marginStart="6dp" android:text="复制 .md" android:textSize="12sp" />
+                        </LinearLayout>
+                        <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="8dp" android:orientation="horizontal">
                             <Button android:id="@+id/segments_split_button" style="@style/SecondaryButton" android:layout_width="0dp" android:layout_weight="1" android:text="@string/segments_split" android:textSize="12sp" />
                             <Button android:id="@+id/segments_add_button" style="@style/SecondaryButton" android:layout_width="0dp" android:layout_weight="1" android:layout_marginStart="6dp" android:text="@string/segments_add" android:textSize="12sp" />
                         </LinearLayout>
@@ -248,9 +252,9 @@
                             <Button android:id="@+id/segments_generate_all_button" style="@style/SecondaryButton" android:layout_width="0dp" android:layout_weight="1" android:text="@string/segments_generate_all" android:textSize="12sp" />
                             <Button android:id="@+id/segments_merge_button" style="@style/PrimaryButton" android:layout_width="0dp" android:layout_weight="1" android:layout_marginStart="6dp" android:text="@string/segments_merge" android:textSize="12sp" />
                         </LinearLayout>
-                        <Button android:id="@+id/segments_import_button" style="@style/SecondaryButton" android:text="导入对白" />
-                        <Button android:id="@+id/segments_retry_button" style="@style/SecondaryButton" android:visibility="gone" />
-                        <TextView android:id="@+id/segments_status" android:layout_width="match_parent" android:layout_height="wrap_content" android:textColor="@color/muted" />
+                        <Button android:id="@+id/segments_retry_button" style="@style/SecondaryButton" android:layout_marginTop="6dp" android:visibility="gone" />
+                        <TextView android:id="@+id/segments_status" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="6dp" android:textColor="@color/muted" android:textSize="12sp" />
+                        <LinearLayout android:id="@+id/segments_cast_container" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="8dp" android:orientation="vertical" />
                         <LinearLayout android:id="@+id/segments_container" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="10dp" android:orientation="vertical" />
                         <TextView android:id="@+id/segments_empty" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="12dp" android:gravity="center" android:text="@string/segments_empty" android:textColor="@color/muted" android:textSize="12sp" />
                     </LinearLayout>
@@ -294,6 +298,11 @@
                         </LinearLayout>
                         <TextView style="@style/FieldLabel" android:text="@string/design_description" />
                         <EditText android:id="@+id/description_input" style="@style/Field" android:gravity="top|start" android:hint="@string/design_hint" android:importantForAutofill="no" android:inputType="textMultiLine|textCapSentences" android:minHeight="92dp" />
+                        <TextView style="@style/FieldLabel" android:layout_marginTop="10dp" android:text="音色标签（最多 8 个）" />
+                        <EditText android:id="@+id/design_tags_input" style="@style/Field" android:hint="如：温柔, 叙事（逗号分隔）" android:singleLine="true" />
+                        <HorizontalScrollView android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="6dp" android:scrollbars="none">
+                            <LinearLayout android:id="@+id/design_tags_presets" android:layout_width="wrap_content" android:layout_height="wrap_content" android:orientation="horizontal" />
+                        </HorizontalScrollView>
                         <TextView android:id="@+id/design_warning" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="8dp" android:text="@string/design_effect_warning" android:textColor="@color/error" android:textSize="12sp" android:visibility="gone" />
                         <TextView style="@style/SectionHint" android:layout_marginTop="8dp" android:text="@string/design_recipe_hint" />
                         <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="10dp" android:orientation="horizontal">
@@ -318,6 +327,11 @@
                         <TextView android:id="@+id/sample_name" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="7dp" android:text="@string/no_sample" android:textColor="@color/muted" android:textSize="12sp" />
                         <EditText android:id="@+id/clone_name_input" style="@style/Field" android:layout_marginTop="10dp" android:hint="@string/clone_name_hint" />
                         <EditText android:id="@+id/clone_note_input" style="@style/Field" android:layout_marginTop="8dp" android:hint="@string/clone_note_hint" />
+                        <TextView style="@style/FieldLabel" android:layout_marginTop="10dp" android:text="音色标签（最多 8 个）" />
+                        <EditText android:id="@+id/clone_tags_input" style="@style/Field" android:hint="如：温柔, 叙事（逗号分隔）" android:singleLine="true" />
+                        <HorizontalScrollView android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="6dp" android:scrollbars="none">
+                            <LinearLayout android:id="@+id/clone_tags_presets" android:layout_width="wrap_content" android:layout_height="wrap_content" android:orientation="horizontal" />
+                        </HorizontalScrollView>
                         <EditText android:id="@+id/clone_preview_text_input" style="@style/Field" android:layout_marginTop="8dp" android:hint="@string/clone_preview_text" />
                         <CheckBox android:id="@+id/consent_check" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="8dp" android:text="@string/consent_statement" android:textColor="@color/ink" android:textSize="13sp" />
                         <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="10dp" android:orientation="horizontal">
@@ -386,8 +400,9 @@
                     android:background="@drawable/result_background"
                     android:orientation="vertical"
                     android:padding="18dp">
-                    <TextView android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="@string/listening_space" android:textColor="@color/mint_dark" android:textSize="11sp" android:textStyle="bold" />
-                    <View android:layout_width="match_parent" android:layout_height="72dp" android:layout_marginTop="8dp" android:background="@drawable/waveform" />
+                    <TextView android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="@string/listening_space" android:textColor="@color/mint_dark" android:textSize="12sp" android:textStyle="bold" />
+                    <View android:layout_width="match_parent" android:layout_height="76dp" android:layout_marginTop="8dp" android:background="@drawable/waveform" />
+                    <TextView android:id="@+id/soundstage_subtitle" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="6dp" android:ellipsize="end" android:singleLine="true" android:text="当前项目：第一段声音" android:textColor="@color/muted" android:textSize="12sp" />
                     <TextView style="@style/FieldLabel" android:layout_marginTop="14dp" android:text="@string/output_format" />
                     <Spinner android:id="@+id/format_spinner" style="@style/SpinnerField" />
                     <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="14dp" android:orientation="horizontal">

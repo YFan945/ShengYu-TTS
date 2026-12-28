@@ -1,5 +1,45 @@
 <?xml version="1.0" encoding="utf-8"?>
-<vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="320dp" android:height="72dp" android:viewportWidth="320" android:viewportHeight="72">
-    <path android:fillColor="@android:color/transparent" android:pathData="M4,36 L10,26 L16,46 L22,20 L28,52 L34,30 L40,42 L46,16 L52,56 L58,25 L64,48 L70,32 L76,40 L82,22 L88,50 L94,28 L100,44 L106,18 L112,54 L118,30 L124,42 L130,24 L136,48 L142,32 L148,40 L154,20 L160,52 L166,26 L172,46 L178,31 L184,41 L190,17 L196,55 L202,29 L208,43 L214,23 L220,49 L226,33 L232,39 L238,19 L244,53 L250,27 L256,45 L262,30 L268,42 L274,22 L280,50 L286,28 L292,44 L298,25 L304,47 L316,36" android:strokeColor="@color/iris" android:strokeLineCap="round" android:strokeLineJoin="round" android:strokeWidth="2" />
-    <path android:fillColor="@android:color/transparent" android:pathData="M4,36 L18,38 L32,34 L46,40 L60,31 L74,42 L88,33 L102,38 L116,29 L130,43 L144,34 L158,39 L172,31 L186,42 L200,32 L214,38 L228,30 L242,44 L256,33 L270,40 L284,32 L300,39 L316,36" android:strokeColor="@color/mint" android:strokeLineCap="round" android:strokeWidth="1.4" />
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="320dp"
+    android:height="72dp"
+    android:viewportWidth="320"
+    android:viewportHeight="72">
+    <!-- Subtle top-right decorative ring matching Web 试听声场 -->
+    <path
+        android:fillColor="@android:color/transparent"
+        android:pathData="M268,-26 A56,56 0 1,0 324,30"
+        android:strokeAlpha="0.11"
+        android:strokeColor="@color/iris"
+        android:strokeWidth="16" />
+    <!-- Horizontal center hairline -->
+    <path
+        android:fillColor="@android:color/transparent"
+        android:pathData="M4,36 L316,36"
+        android:strokeAlpha="0.32"
+        android:strokeColor="@color/iris"
+        android:strokeWidth="1" />
+    <!-- Iris purple vertical wave bars -->
+    <path
+        android:fillColor="@android:color/transparent"
+        android:pathData="M8,22 L8,50 M15,15 L15,57 M22,19 L22,53 M36,27 L36,45 M43,19 L43,53 M57,26 L57,46 M64,29 L64,43 M78,16 L78,56 M85,12 L85,60 M92,18 L92,54 M106,28 L106,44 M113,20 L113,52 M127,26 L127,46 M134,30 L134,42 M148,17 L148,55 M155,14 L155,58 M162,21 L162,51 M176,27 L176,45 M183,16 L183,56 M197,24 L197,48 M204,31 L204,41 M218,22 L218,50 M225,15 L225,57 M232,19 L232,53 M246,27 L246,45 M253,16 L253,56 M267,24 L267,48 M274,30 L274,42 M288,20 L288,52 M295,18 L295,54 M309,28 L309,44"
+        android:strokeAlpha="0.72"
+        android:strokeColor="@color/iris"
+        android:strokeLineCap="round"
+        android:strokeWidth="2.4" />
+    <!-- Sky blue vertical wave bars (every 3rd) -->
+    <path
+        android:fillColor="@android:color/transparent"
+        android:pathData="M29,29 L29,43 M50,17 L50,55 M71,24 L71,48 M99,24 L99,48 M120,16 L120,56 M141,25 L141,47 M169,25 L169,47 M190,15 L190,57 M211,26 L211,46 M239,25 L239,47 M260,15 L260,57 M281,24 L281,48 M302,22 L302,50"
+        android:strokeAlpha="0.52"
+        android:strokeColor="@color/sky"
+        android:strokeLineCap="round"
+        android:strokeWidth="2.4" />
+    <!-- Mint sage vertical wave bars (every 5th accent) -->
+    <path
+        android:fillColor="@android:color/transparent"
+        android:pathData="M18,24 L18,48 M46,21 L46,51 M81,13 L81,59 M116,20 L116,52 M151,18 L151,54 M186,15 L186,57 M221,19 L221,53 M256,14 L256,58 M291,20 L291,52"
+        android:strokeAlpha="0.68"
+        android:strokeColor="@color/mint"
+        android:strokeLineCap="round"
+        android:strokeWidth="2.4" />
 </vector>

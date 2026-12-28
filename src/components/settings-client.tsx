@@ -1,19 +1,54 @@
 "use client";
 
-import { useEffect, useState } from "react";
-import { Activity, Check, KeyRound, LoaderCircle, Monitor, MonitorCog, MoonStar, Palette, RotateCcw, Save, Sun, Type, X } from "lucide-react";
-
+import { useCallback, useEffect, useRef, useState } from "react";
+import {
+  Activity,
+  AudioLines,
+  Check,
+  KeyRound,
+  Keyboard,
+  LoaderCircle,
+  Monitor,
+  MoonStar,
+  Palette,
+  RotateCcw,
+  Sun,
+  Type,
+  X,
+} from "lucide-react";
 import { MimoConsoleLink } from "@/components/mimo-console-link";
 
 type CloseBehavior = "ask" | "exit" | "background";
 type FontSize = "small" | "standard" | "large" | "extra-large";
 type Theme = "iris" | "ocean" | "forest" | "amber";
 type Appearance = "auto" | "light" | "dark";
-type Settings = { closeBehavior: CloseBehavior; fontSize: FontSize; theme: Theme; appearance: Appearance };
+type DefaultFormat = "wav" | "mp3";
+type PlaybackSpeed = "0.75" | "1" | "1.25" | "1.5" | "2";
+
+type Settings = {
+  closeBehavior: CloseBehavior;
+  fontSize: FontSize;
+  theme: Theme;
+  appearance: Appearance;
+  defaultFormat: DefaultFormat;
+  defaultPauseMs: number;
+  autoPlayOnGenerate: boolean;
+  defaultPlaybackSpeed: PlaybackSpeed;
+};
 type Payload = { settings: Settings; connection: { apiKeyConfigured: boolean; apiBase: string } };
 type HealthResult = { configured: boolean; reachable: boolean; models: string[]; message: string };
 
-const defaults: Settings = { closeBehavior: "ask", fontSize: "standard", theme: "iris", appearance: "auto" };
+const defaults: Settings = {
+  closeBehavior: "ask",
+  fontSize: "standard",
+  theme: "iris",
+  appearance: "auto",
+  defaultFormat: "wav",
+  defaultPauseMs: 300,
+  autoPlayOnGenerate: true,
+  defaultPlaybackSpeed: "1",
+};
+
 const closeOptions: Array<{ value: CloseBehavior; title: string; note: string }> = [
   { value: "ask", title: "每次询问", note: "关闭窗口时再选择完全退出或后台运行" },
   { value: "exit", title: "完全退出", note: "停止本地服务和正在进行的后台活动" },
@@ -30,12 +65,21 @@ const fontOptions: Array<{ value: FontSize; title: string; sample: string }> = [
   { value: "large", title: "舒展", sample: "18" },
   { value: "extra-large", title: "大号", sample: "20" },
 ];
-const themeOptions: Array<{ value: Theme; title: string; colors: string[] }> = [
-  { value: "iris", title: "鸢尾紫", colors: ["#6c5ce7", "#4e7fc6", "#3d927c"] },
-  { value: "ocean", title: "海湾蓝", colors: ["#2879d7", "#45a4c7", "#5d69d8"] },
-  { value: "forest", title: "森林绿", colors: ["#278368", "#6b9b55", "#4478a8"] },
-  { value: "amber", title: "琥珀金", colors: ["#c47724", "#d39c32", "#5278b8"] },
+const themeOptions: Array<{ value: Theme; title: string; color: string }> = [
+  { value: "iris", title: "鸢尾紫", color: "#6c5ce7" },
+  { value: "ocean", title: "海湾蓝", color: "#2563eb" },
+  { value: "forest", title: "森林绿", color: "#0f766e" },
+  { value: "amber", title: "琥珀金", color: "#c26d18" },
 ];
+const pauseOptions = [
+  { value: 0, label: "无停顿" },
+  { value: 200, label: "200ms" },
+  { value: 300, label: "300ms" },
+  { value: 500, label: "500ms" },
+  { value: 800, label: "800ms" },
+  { value: 1200, label: "1200ms" },
+];
+const speedOptions: PlaybackSpeed[] = ["0.75", "1", "1.25", "1.5", "2"];
 
 function broadcast(settings: Settings) {
   window.dispatchEvent(new CustomEvent("shengyu:settings", { detail: settings }));
@@ -51,201 +95,420 @@ function SettingsSkeleton() {
 
 export function SettingsClient() {
   const [settings, setSettings] = useState<Settings>(defaults);
-  const [savedSettings, setSavedSettings] = useState<Settings>(defaults);
   const [apiKeyConfigured, setApiKeyConfigured] = useState(false);
   const [apiKey, setApiKey] = useState("");
   const [apiBase, setApiBase] = useState("https://api.xiaomimimo.com/v1");
   const [savedApiBase, setSavedApiBase] = useState("https://api.xiaomimimo.com/v1");
-  const [clearApiKey, setClearApiKey] = useState(false);
   const [loading, setLoading] = useState(true);
-  const [saving, setSaving] = useState(false);
+  const [syncState, setSyncState] = useState<"idle" | "saving" | "saved" | "error">("idle");
+  const [statusText, setStatusText] = useState("");
   const [testing, setTesting] = useState(false);
   const [healthResult, setHealthResult] = useState<HealthResult | null>(null);
-  const [message, setMessage] = useState("");
+  const saveQueue = useRef(Promise.resolve());
+  const hideTimer = useRef<number | null>(null);
 
   useEffect(() => {
-    fetch("/api/settings", { cache: "no-store" }).then(async (response) => {
-      if (!response.ok) throw new Error("设置暂时无法读取");
-      const body = await response.json() as Payload;
-      setSettings(body.settings);
-      setSavedSettings(body.settings);
-      setApiKeyConfigured(body.connection.apiKeyConfigured);
-      setApiBase(body.connection.apiBase);
-      setSavedApiBase(body.connection.apiBase);
-      broadcast(body.settings);
-    }).catch((error) => setMessage(error instanceof Error ? error.message : "设置暂时无法读取")).finally(() => setLoading(false));
+    fetch("/api/settings", { cache: "no-store" })
+      .then(async (response) => {
+        if (!response.ok) throw new Error("设置暂时无法读取");
+        const body = await response.json() as Payload;
+        const merged = { ...defaults, ...body.settings };
+        setSettings(merged);
+        setApiKeyConfigured(body.connection.apiKeyConfigured);
+        setApiBase(body.connection.apiBase);
+        setSavedApiBase(body.connection.apiBase);
+        broadcast(merged);
+      })
+      .catch((error) => {
+        setSyncState("error");
+        setStatusText(error instanceof Error ? error.message : "设置暂时无法读取");
+      })
+      .finally(() => setLoading(false));
+    return () => {
+      if (hideTimer.current !== null) window.clearTimeout(hideTimer.current);
+    };
   }, []);
 
-  const hasUnsavedChanges =
-    !loading && (
-      settings.closeBehavior !== savedSettings.closeBehavior ||
-      settings.fontSize !== savedSettings.fontSize ||
-      settings.theme !== savedSettings.theme ||
-      settings.appearance !== savedSettings.appearance ||
-      apiBase.trim() !== savedApiBase.trim() ||
-      Boolean(apiKey.trim()) ||
-      clearApiKey
-    );
+  const flashSaved = useCallback((label = "已自动保存") => {
+    setSyncState("saved");
+    setStatusText(label);
+    if (hideTimer.current !== null) window.clearTimeout(hideTimer.current);
+    hideTimer.current = window.setTimeout(() => {
+      setSyncState("idle");
+      setStatusText("");
+    }, 2200);
+  }, []);
 
-  function change(next: Partial<Settings>) {
+  const persistPatch = useCallback((patch: Record<string, unknown>, savedLabel = "已自动保存") => {
+    setSyncState("saving");
+    setStatusText("正在保存…");
+    const run = saveQueue.current.then(async () => {
+      const response = await fetch("/api/settings", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(patch),
+      });
+      const body = await response.json();
+      if (!response.ok) throw new Error(body.error || "设置保存失败");
+      const merged = { ...defaults, ...body.settings } as Settings;
+      setSettings(merged);
+      setApiKeyConfigured(body.connection.apiKeyConfigured);
+      setSavedApiBase(body.connection.apiBase);
+      setApiBase(body.connection.apiBase);
+      broadcast(merged);
+      flashSaved(savedLabel);
+      return body as Payload;
+    });
+    saveQueue.current = run.then(() => undefined, () => undefined);
+    return run.catch((error) => {
+      setSyncState("error");
+      setStatusText(error instanceof Error ? error.message : "设置保存失败");
+      return null;
+    });
+  }, [flashSaved]);
+
+  function updateSetting(next: Partial<Settings>) {
     setSettings((current) => {
       const value = { ...current, ...next };
       broadcast(value);
       return value;
     });
+    void persistPatch(next);
+  }
+
+  async function saveConnectionFields() {
+    const trimmedKey = apiKey.trim();
+    const trimmedBase = apiBase.trim();
+    if (!trimmedKey && trimmedBase === savedApiBase.trim()) return true;
+    const result = await persistPatch(
+      {
+        apiBase: trimmedBase || savedApiBase,
+        apiKey: trimmedKey || undefined,
+      },
+      trimmedKey ? "API Key 已保存" : "连接地址已保存",
+    );
+    if (result) {
+      setApiKey("");
+      setHealthResult(null);
+      return true;
+    }
+    return false;
+  }
+
+  async function clearSavedKey() {
+    const result = await persistPatch({ clearApiKey: true }, "已清除当前 API Key");
+    if (result) {
+      setApiKey("");
+      setHealthResult(null);
+    }
   }
 
   async function testConnection() {
     setTesting(true);
     try {
+      const savedOk = await saveConnectionFields();
+      if (!savedOk) return;
       const response = await fetch("/api/health/mimo", { cache: "no-store" });
       if (!response.ok) throw new Error("连接检查失败");
       setHealthResult(await response.json() as HealthResult);
     } catch (error) {
-      setHealthResult({ configured: apiKeyConfigured, reachable: false, models: [], message: error instanceof Error ? error.message : "连接检查失败" });
+      setHealthResult({
+        configured: apiKeyConfigured,
+        reachable: false,
+        models: [],
+        message: error instanceof Error ? error.message : "连接检查失败",
+      });
     } finally {
       setTesting(false);
     }
   }
 
-  async function save() {
-    setSaving(true);
-    setMessage("");
-    try {
-      const response = await fetch("/api/settings", {
-        method: "PATCH",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ ...settings, apiBase, apiKey: apiKey || undefined, clearApiKey }),
-      });
-      const body = await response.json();
-      if (!response.ok) throw new Error(body.error || "设置保存失败");
-      setSavedSettings(body.settings);
-      setApiKeyConfigured(body.connection.apiKeyConfigured);
-      setSavedApiBase(body.connection.apiBase);
-      setApiBase(body.connection.apiBase);
-      setApiKey("");
-      setClearApiKey(false);
-      setHealthResult(null);
-      broadcast(body.settings);
-      setMessage("设置已保存并立即生效");
-    } catch (error) {
-      setMessage(error instanceof Error ? error.message : "设置保存失败");
-    } finally {
-      setSaving(false);
-    }
-  }
-
   function resetVisuals() {
-    change({ theme: "iris", fontSize: "standard", appearance: "auto" });
+    updateSetting({ theme: "iris", fontSize: "standard", appearance: "auto" });
   }
 
   return (
-    <div className="collection-page settings-page" aria-busy={loading}>
-      <header className="settings-header">
-        <div>
-          <span className="eyebrow">应用偏好</span>
+    <div className="page-shell" aria-busy={loading}>
+      <header className="page-topbar">
+        <div className="page-topbar-title">
           <h1>设置</h1>
-          <p>调整工作室的运行方式、显示效果和模型连接。</p>
+          <p>所有修改即时生效并自动保存在本机（不同步至云端）</p>
         </div>
-        <div className="settings-header-actions">
-          <div className="settings-local-note"><MonitorCog size={17} /><span><strong>本机设置</strong><small>数据不会同步到云端</small></span></div>
-          <button className="button primary settings-header-save" type="button" aria-label="保存设置" onClick={save} disabled={loading || saving}><Save size={17} /><span>{saving ? "正在保存" : hasUnsavedChanges ? "保存更改" : "保存设置"}</span></button>
-          <p role="status" aria-live="polite">{loading ? "正在读取本机设置" : message || (hasUnsavedChanges ? "有尚未保存的更改" : "")}</p>
+        <div className="settings-topbar-right">
+          {statusText && (
+            <span className={`settings-status-hint ${syncState}`} role="status" aria-live="polite">
+              {syncState === "saving" && <LoaderCircle size={13} className="spin" />}
+              {syncState === "saved" && <Check size={13} />}
+              {statusText}
+            </span>
+          )}
         </div>
       </header>
 
-      {loading ? <SettingsSkeleton /> : (
-        <div className="settings-sections">
-          <section className="settings-section settings-section-close-window">
-            <div className="settings-section-lead">
-              <span className="settings-section-icon"><MoonStar /></span>
-              <div><h2>关闭窗口</h2><p>决定点击关闭按钮后，应用如何继续运行。</p></div>
-            </div>
-            <div className="setting-radio-list">
-              {closeOptions.map((option) => {
-                const active = settings.closeBehavior === option.value;
-                return (
-                  <button type="button" key={option.value} className={active ? "setting-radio active" : "setting-radio"} aria-pressed={active} onClick={() => change({ closeBehavior: option.value })}>
-                    <span><strong>{option.title}</strong><small>{option.note}</small></span>
-                    <i>{active ? <Check size={15} /> : null}</i>
-                  </button>
-                );
-              })}
-            </div>
-          </section>
+      <div className="page-scroll-body">
+        <div className="collection-container settings-centered">
+          {loading ? (
+            <SettingsSkeleton />
+          ) : (
+            <div className="settings-sections">
+              {/* Appearance & Theme */}
+              <section className="settings-group-card">
+                <header className="settings-group-head">
+                  <div>
+                    <h2><Palette size={15} /> 外观与主题</h2>
+                    <p>点击即刻生效并自动保存。</p>
+                  </div>
+                  <button type="button" className="mini-btn" onClick={resetVisuals}><RotateCcw size={12} />恢复默认</button>
+                </header>
+                <div className="settings-group-body">
+                  <div className="setting-row-block">
+                    <div className="setting-subhead"><MoonStar size={14} /><strong>界面配色</strong></div>
+                    <div className="appearance-choice-grid">
+                      {appearanceOptions.map((option) => {
+                        const active = settings.appearance === option.value;
+                        return (
+                          <button type="button" key={option.value} className={active ? "appearance-choice active" : "appearance-choice"} aria-pressed={active} onClick={() => updateSetting({ appearance: option.value })}>
+                            <option.icon size={15} />
+                            <span><strong>{option.title}</strong><small>{option.note}</small></span>
+                            {active && <Check size={14} className="choice-check" />}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
 
-          <section className="settings-section">
-            <div className="settings-section-lead">
-              <span className="settings-section-icon"><Palette /></span>
-              <div><h2>外观</h2><p>选项会即时预览，保存后应用到所有页面。</p></div>
-            </div>
-            <div className="visual-controls">
-              <div className="setting-control-group">
-                <div className="setting-subhead"><MoonStar size={16} /><strong>界面配色</strong><small>当前 {appearanceOptions.find((option) => option.value === settings.appearance)?.title}</small></div>
-                <div className="appearance-choice-grid">
-                  {appearanceOptions.map((option) => {
-                    const active = settings.appearance === option.value;
-                    return <button type="button" key={option.value} className={active ? "appearance-choice active" : "appearance-choice"} aria-pressed={active} onClick={() => change({ appearance: option.value })}><option.icon size={16} /><span><strong>{option.title}</strong><small>{option.note}</small></span>{active && <Check size={15} className="choice-check" />}</button>;
-                  })}
+                  <div className="setting-row-block">
+                    <div className="setting-subhead"><Palette size={14} /><strong>主强调色</strong></div>
+                    <div className="theme-choice-grid">
+                      {themeOptions.map((option) => {
+                        const active = settings.theme === option.value;
+                        return (
+                          <button type="button" key={option.value} className={active ? "theme-choice active" : "theme-choice"} aria-pressed={active} onClick={() => updateSetting({ theme: option.value })}>
+                            <i className="theme-dot" style={{ background: option.color }} />
+                            <strong>{option.title}</strong>
+                            {active && <Check size={13} className="theme-check-inline" />}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  <div className="setting-row-block">
+                    <div className="setting-subhead"><Type size={14} /><strong>界面字号</strong></div>
+                    <div className="font-choice-grid">
+                      {fontOptions.map((option) => {
+                        const active = settings.fontSize === option.value;
+                        return (
+                          <button type="button" key={option.value} className={active ? "font-choice active" : "font-choice"} aria-pressed={active} onClick={() => updateSetting({ fontSize: option.value })}>
+                            <span>{option.sample}<i>px</i></span>
+                            <small>{option.title}</small>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
                 </div>
-              </div>
-              <div className="setting-control-group">
-                <div className="setting-subhead"><Type size={16} /><strong>界面字号</strong><small>当前 {fontOptions.find((option) => option.value === settings.fontSize)?.title}</small></div>
-                <div className="font-choice-grid">
-                  {fontOptions.map((option) => {
-                    const active = settings.fontSize === option.value;
-                    return <button type="button" key={option.value} className={active ? "font-choice active" : "font-choice"} aria-pressed={active} onClick={() => change({ fontSize: option.value })}><span>{option.sample}<i>px</i></span><small>{option.title}</small></button>;
-                  })}
+              </section>
+
+              {/* Studio & Audio Preferences */}
+              <section className="settings-group-card">
+                <header className="settings-group-head">
+                  <div>
+                    <h2><AudioLines size={15} /> 创作与音频偏好</h2>
+                    <p>新建项目或打开创作台时自动采用这些默认配置。</p>
+                  </div>
+                </header>
+                <div className="settings-group-body">
+                  <div className="setting-row-block">
+                    <div className="setting-subhead"><strong>默认导出格式</strong></div>
+                    <div className="format-grid">
+                      <button
+                        type="button"
+                        className={settings.defaultFormat === "wav" ? "format-card active" : "format-card"}
+                        aria-pressed={settings.defaultFormat === "wav"}
+                        onClick={() => updateSetting({ defaultFormat: "wav" })}
+                      >
+                        <strong>WAV 无损</strong>
+                        <small>母带级 · 24kHz</small>
+                      </button>
+                      <button
+                        type="button"
+                        className={settings.defaultFormat === "mp3" ? "format-card active" : "format-card"}
+                        aria-pressed={settings.defaultFormat === "mp3"}
+                        onClick={() => updateSetting({ defaultFormat: "mp3" })}
+                      >
+                        <strong>MP3 轻量</strong>
+                        <small>体积更小，便于分享</small>
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="setting-row-block">
+                    <div className="setting-subhead"><strong>多段脚本默认段间停顿</strong></div>
+                    <div className="preset-chip-list">
+                      {pauseOptions.map((opt) => (
+                        <button
+                          key={opt.value}
+                          type="button"
+                          className={settings.defaultPauseMs === opt.value ? "preset-chip active" : "preset-chip"}
+                          aria-pressed={settings.defaultPauseMs === opt.value}
+                          onClick={() => updateSetting({ defaultPauseMs: opt.value })}
+                        >
+                          {opt.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  <div className="setting-row-block">
+                    <div className="setting-subhead"><strong>播放栏默认倍速</strong></div>
+                    <div className="preset-chip-list">
+                      {speedOptions.map((sp) => (
+                        <button
+                          key={sp}
+                          type="button"
+                          className={settings.defaultPlaybackSpeed === sp ? "preset-chip active" : "preset-chip"}
+                          aria-pressed={settings.defaultPlaybackSpeed === sp}
+                          onClick={() => updateSetting({ defaultPlaybackSpeed: sp })}
+                        >
+                          {sp}×
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  <div className="setting-toggle-row">
+                    <div>
+                      <strong>生成完成后自动播放</strong>
+                      <small>单段音频合成完毕后自动在底部播放栏开始试听</small>
+                    </div>
+                    <button
+                      type="button"
+                      role="switch"
+                      aria-checked={settings.autoPlayOnGenerate}
+                      className={settings.autoPlayOnGenerate ? "toggle-switch on" : "toggle-switch"}
+                      onClick={() => updateSetting({ autoPlayOnGenerate: !settings.autoPlayOnGenerate })}
+                    >
+                      <i />
+                    </button>
+                  </div>
                 </div>
-              </div>
-              <div className="setting-control-group">
-                <div className="setting-subhead"><Palette size={16} /><strong>主题颜色</strong><button type="button" onClick={resetVisuals}><RotateCcw size={14} />恢复默认</button></div>
-                <div className="theme-choice-grid">
-                  {themeOptions.map((option) => {
-                    const active = settings.theme === option.value;
+              </section>
+
+              {/* Model API Connection */}
+              <section className="settings-group-card">
+                <header className="settings-group-head">
+                  <div>
+                    <h2><KeyRound size={15} /> 模型服务连接</h2>
+                    <p>输入完成失焦或按回车后自动保存；已有 Key 不会明文回显。</p>
+                  </div>
+                  <div className={apiKeyConfigured ? "connection-state connected" : "connection-state"}>
+                    <i />{apiKeyConfigured ? "API Key 已配置" : "尚未配置 Key"}
+                  </div>
+                </header>
+                <div className="settings-group-body connection-form">
+                  <div className="connection-fields">
+                    <label className="studio-field">
+                      <span>API Key</span>
+                      <input
+                        type="password"
+                        autoComplete="off"
+                        value={apiKey}
+                        onChange={(event) => setApiKey(event.target.value)}
+                        onBlur={() => void saveConnectionFields()}
+                        onKeyDown={(event) => { if (event.key === "Enter") { event.currentTarget.blur(); } }}
+                        placeholder={apiKeyConfigured ? "输入新 Key 并回车可替换" : "输入 API Key 并回车保存"}
+                      />
+                    </label>
+                    <label className="studio-field">
+                      <span>API Base URL</span>
+                      <input
+                        value={apiBase}
+                        onChange={(event) => setApiBase(event.target.value)}
+                        onBlur={() => void saveConnectionFields()}
+                        onKeyDown={(event) => { if (event.key === "Enter") { event.currentTarget.blur(); } }}
+                        spellCheck={false}
+                      />
+                    </label>
+                  </div>
+                  {healthResult && (
+                    <div className={`connection-probe ${healthResult.reachable ? "ok" : "fail"}`} role="status">
+                      <strong>{healthResult.message}</strong>
+                      {healthResult.models.length > 0 && (
+                        <span className="connection-models">{healthResult.models.map((m) => <em key={m}>{m}</em>)}</span>
+                      )}
+                    </div>
+                  )}
+                  <div className="connection-status-row">
+                    <div className="connection-key-help">
+                      <MimoConsoleLink />
+                      {apiKeyConfigured && (
+                        <button
+                          className="clear-key"
+                          type="button"
+                          onClick={() => void clearSavedKey()}
+                        >
+                          <X size={14} />
+                          清除当前 Key
+                        </button>
+                      )}
+                    </div>
+                    <button type="button" className="button ghost compact-btn" onClick={() => void testConnection()} disabled={testing}>
+                      {testing ? <LoaderCircle size={14} className="spin" /> : <Activity size={14} />}
+                      {testing ? "正在测试…" : "测试当前连接"}
+                    </button>
+                  </div>
+                </div>
+              </section>
+
+              {/* Desktop Close Behavior */}
+              <section className="settings-group-card settings-section-close-window">
+                <header className="settings-group-head">
+                  <div>
+                    <h2><MoonStar size={15} /> 关闭窗口行为</h2>
+                    <p>决定桌面端点击关闭按钮后，应用如何继续运行。</p>
+                  </div>
+                </header>
+                <div className="setting-radio-list">
+                  {closeOptions.map((option) => {
+                    const active = settings.closeBehavior === option.value;
                     return (
-                      <button type="button" key={option.value} className={active ? "theme-choice active" : "theme-choice"} aria-pressed={active} onClick={() => change({ theme: option.value })}>
-                        <span className="theme-ribbon">{option.colors.map((color) => <i key={color} style={{ background: color }} />)}</span>
-                        <strong>{option.title}</strong>
-                        <span className="theme-check">{active ? <Check size={14} /> : null}</span>
+                      <button type="button" key={option.value} className={active ? "setting-radio active" : "setting-radio"} aria-pressed={active} onClick={() => updateSetting({ closeBehavior: option.value })}>
+                        <span><strong>{option.title}</strong><small>{option.note}</small></span>
+                        <i>{active ? <Check size={13} /> : null}</i>
                       </button>
                     );
                   })}
                 </div>
-              </div>
-            </div>
-          </section>
+              </section>
 
-          <section className="settings-section">
-            <div className="settings-section-lead">
-              <span className="settings-section-icon"><KeyRound /></span>
-              <div><h2>MiMo 连接</h2><p>访问凭据只写入本机配置，已有 Key 不会回显。</p></div>
-            </div>
-            <div className="connection-form">
-              <div className="connection-status-row">
-                <div className={apiKeyConfigured ? "connection-state connected" : "connection-state"}><i />{apiKeyConfigured ? "API Key 已配置" : "尚未配置 API Key"}</div>
-                <button type="button" className="button ghost connection-test-btn" onClick={() => void testConnection()} disabled={testing || saving}>{testing ? <LoaderCircle size={15} className="spin" /> : <Activity size={15} />}{testing ? "正在测试…" : "测试当前连接"}</button>
-              </div>
-              {healthResult && (
-                <div className={`connection-probe ${healthResult.reachable ? "ok" : "fail"}`} role="status">
-                  <strong>{healthResult.message}</strong>
-                  {healthResult.models.length > 0 && <span className="connection-models">{healthResult.models.map((m) => <em key={m}>{m}</em>)}</span>}
+              {/* Keyboard Shortcuts */}
+              <section className="settings-group-card">
+                <header className="settings-group-head">
+                  <div>
+                    <h2><Keyboard size={15} /> 快捷键速览</h2>
+                    <p>在任意页面或创作台中使用键盘提高效率。</p>
+                  </div>
+                </header>
+                <div className="shortcut-list">
+                  <div className="shortcut-row">
+                    <span>打开设置页面</span>
+                    <kbd>Ctrl + ,</kbd>
+                  </div>
+                  <div className="shortcut-row">
+                    <span>快速合成当前单段文本</span>
+                    <kbd>Ctrl + Enter</kbd>
+                  </div>
+                  <div className="shortcut-row">
+                    <span>音频波形进度条快退 / 快进 3 秒</span>
+                    <kbd>← / →</kbd>
+                  </div>
                 </div>
-              )}
-              <div className="connection-fields">
-                <label>MiMo API Key<input type="password" autoComplete="off" value={apiKey} onChange={(event) => { setApiKey(event.target.value); setClearApiKey(false); }} placeholder={apiKeyConfigured ? "输入新 Key 可替换当前配置" : "输入 MIMO_API_KEY"} /></label>
-                <label>API Base URL<input value={apiBase} onChange={(event) => setApiBase(event.target.value)} spellCheck={false} /></label>
-              </div>
-              <div className="connection-key-help">
-                <MimoConsoleLink />
-                <span>登录创建密钥后，回到这里粘贴并保存。</span>
-              </div>
-              {apiKeyConfigured && <button className={clearApiKey ? "clear-key active" : "clear-key"} type="button" aria-pressed={clearApiKey} onClick={() => { setClearApiKey((value) => !value); setApiKey(""); }}>{clearApiKey ? <Check size={15} /> : <X size={15} />}{clearApiKey ? "保存后清除当前 Key" : "清除当前 Key"}</button>}
+              </section>
             </div>
-          </section>
+          )}
         </div>
-      )}
-
+      </div>
     </div>
   );
 }

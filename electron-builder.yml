@@ -8,6 +8,7 @@ directories:
   output: dist-desktop
 files:
   - main.cjs
+  - preload.cjs
   - updates.cjs
   - package.json
   - build/icon.png

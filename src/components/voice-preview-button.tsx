@@ -1,9 +1,11 @@
 "use client";
 import { useEffect, useRef, useState } from "react";
 import { LoaderCircle, Play, RotateCcw, X } from "lucide-react";
+import { useAudioCompletion } from "@/components/audio-completion-provider";
 import { playExclusiveAudio } from "@/lib/browser-audio";
 
 export function VoicePreviewButton({ voiceId, initialUrl, compact = false }: { voiceId: string; initialUrl: string | null; compact?: boolean }) {
+  const notifyAudioComplete = useAudioCompletion();
   const [url, setUrl] = useState(initialUrl); const [busy, setBusy] = useState(false); const [playing, setPlaying] = useState(false); const [error, setError] = useState(""); const audio = useRef<HTMLAudioElement>(null);
   const abortRef = useRef<AbortController | null>(null);
   useEffect(() => {
@@ -27,9 +29,11 @@ export function VoicePreviewButton({ voiceId, initialUrl, compact = false }: { v
     try {
       const response = await fetch(`/api/voices/${voiceId}/preview`, { method: "POST", signal: controller.signal });
       const body = await response.json().catch(() => ({}));
+      if (controller.signal.aborted) return;
       if (!response.ok) setError(body.error || "试听生成失败");
       else {
         setUrl(`${body.audioUrl}?t=${Date.now()}`);
+        if (body.cached === false && body.audioUrl) notifyAudioComplete("试听生成完成", "试听音频已就绪。");
         setTimeout(() => { if (audio.current) void playExclusiveAudio(audio.current); }, 30);
       }
     } catch (reason) {

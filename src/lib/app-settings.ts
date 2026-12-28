@@ -10,10 +10,23 @@ export const settingsSchema = z.object({
   fontSize: z.enum(["small", "standard", "large", "extra-large"]).default("standard"),
   theme: z.enum(["iris", "ocean", "forest", "amber"]).default("iris"),
   appearance: z.enum(["auto", "light", "dark"]).default("auto"),
+  defaultFormat: z.enum(["wav", "mp3"]).default("wav"),
+  defaultPauseMs: z.number().int().min(0).max(3000).default(300),
+  autoPlayOnGenerate: z.boolean().default(true),
+  defaultPlaybackSpeed: z.enum(["0.75", "1", "1.25", "1.5", "2"]).default("1"),
 });
 
 export type AppSettings = z.infer<typeof settingsSchema>;
-export const DEFAULT_SETTINGS: AppSettings = { closeBehavior: "ask", fontSize: "standard", theme: "iris", appearance: "auto" };
+export const DEFAULT_SETTINGS: AppSettings = {
+  closeBehavior: "ask",
+  fontSize: "standard",
+  theme: "iris",
+  appearance: "auto",
+  defaultFormat: "wav",
+  defaultPauseMs: 300,
+  autoPlayOnGenerate: true,
+  defaultPlaybackSpeed: "1",
+};
 
 const SETTINGS_ROOT = resolve(/*turbopackIgnore: true*/ process.env.SHENGYU_USER_DATA_DIR || process.cwd());
 const SETTINGS_FILE = join(SETTINGS_ROOT, "app-settings.json");

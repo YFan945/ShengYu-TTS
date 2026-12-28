@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import { LoaderCircle, Play, RotateCcw, X } from "lucide-react";
+import { useAudioCompletion } from "@/components/audio-completion-provider";
 import { playExclusiveAudio } from "@/lib/browser-audio";
 
 export function InlineAudioPreview({ request, disabled = false, label = "即时试听", cacheKey }: {
@@ -10,6 +11,7 @@ export function InlineAudioPreview({ request, disabled = false, label = "即时�
   label?: string;
   cacheKey?: string;
 }) {
+  const notifyAudioComplete = useAudioCompletion();
   const [url, setUrl] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [playing, setPlaying] = useState(false);
@@ -53,6 +55,7 @@ export function InlineAudioPreview({ request, disabled = false, label = "即时�
         return;
       }
       setUrl(next);
+      notifyAudioComplete("试听生成完成", "试听音频已就绪。");
       setTimeout(() => { if (audio.current) void playExclusiveAudio(audio.current); }, 20);
     } catch (reason) {
       if (!(reason instanceof DOMException && reason.name === "AbortError")) {

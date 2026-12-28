@@ -1,14 +1,14 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">声屿</string>
-    <string name="direct_cloud_subtitle">MiMo 云端独立版</string>
+    <string name="direct_cloud_subtitle">云端独立版</string>
     <string name="hero_title">手机就是声音工作室</string>
-    <string name="hero_body">无需电脑中转。使用你自己的 MiMo API Key，直接在手机生成、播放和分享声音。</string>
-    <string name="cloud_settings">MiMo 云端连接</string>
+    <string name="hero_body">无需电脑中转。使用你自己的 API Key，直接在手机生成、播放和分享声音。</string>
+    <string name="cloud_settings">云端服务连接</string>
     <string name="cloud_settings_hint">API Key 使用 Android Keystore 加密保存，只发送给下方 HTTPS 地址。</string>
-    <string name="open_mimo_console">前往 MiMo 控制台</string>
-    <string name="open_mimo_console_failed">无法打开浏览器。可手动访问 MiMo 控制台。</string>
-    <string name="api_key_hint">输入 MiMo API Key</string>
+    <string name="open_mimo_console">前往 API 控制台</string>
+    <string name="open_mimo_console_failed">无法打开浏览器，请手动访问 API 控制台。</string>
+    <string name="api_key_hint">输入 API Key</string>
     <string name="api_key_saved_hint">API Key 已安全保存 · 留空表示不变</string>
     <string name="base_url_hint">https://api.xiaomimimo.com/v1</string>
     <string name="clear_key">清除 Key</string>
@@ -29,7 +29,7 @@
     <string name="text_hint">输入想让声音说出的内容</string>
     <string name="direction_hint">描述语速、情绪、语气和使用场景</string>
     <string name="output_format">输出格式</string>
-    <string name="generate_now">直连 MiMo 生成声音</string>
+    <string name="generate_now">生成声音</string>
     <string name="instant_preview">即时试听</string>
     <string name="generate_file">生成文件</string>
     <string name="generate_preview">即时试听</string>
@@ -67,11 +67,11 @@
     <string name="share_audio">分享音频</string>
     <string name="back_to_studio">返回</string>
     <string name="setup_eyebrow">首次使用</string>
-    <string name="setup_title">连接 MiMo</string>
-    <string name="setup_body">填写你的 API Key 后，声屿会直接连接 MiMo 云端。此设置仅需完成一次。</string>
+    <string name="setup_title">连接语音服务</string>
+    <string name="setup_body">填写你的 API Key 后，声屿会直接连接语音服务。此设置仅需完成一次。</string>
     <string name="save_enter">保存并进入创作台</string>
     <string name="setup_status">Key 使用 Android Keystore 加密保存，不会写入 APK。</string>
-    <string name="studio_eyebrow">MiMo-V2.5-TTS 声音工作室</string>
+    <string name="studio_eyebrow">声屿声音工作室</string>
     <string name="project_title">第一段声音</string>
     <string name="api_connected">● API 已连接</string>
     <string name="mode_synthesis">合成音频</string>
@@ -174,7 +174,7 @@
     <string name="theme_ocean">海湾蓝</string>
     <string name="theme_forest">森林绿</string>
     <string name="theme_amber">琥珀金</string>
-    <string name="settings_api_title">MiMo 连接</string>
+    <string name="settings_api_title">模型服务连接</string>
     <string name="settings_api_hint">访问凭据只写入本机配置，已有 Key 不会回显。</string>
     <string name="settings_change_api">修改 API 配置</string>
     <string name="settings_test_api">保存并测试连接</string>
@@ -182,7 +182,7 @@
     <string name="copy_script">复制文本</string>
     <string name="use_voice_again">用此音色创作</string>
     <string name="settings_about_title">关于</string>
-    <string name="settings_version_default">版本 0.3.0</string>
+    <string name="settings_version_default">版本 0.5.0</string>
     <string name="play_original_sample">播放克隆原始录音</string>
     <string name="edit_voice">修改</string>
     <string name="settings_reset_visuals">恢复默认</string>
@@ -193,7 +193,7 @@
     <string name="settings_local_note_hint">数据不会同步到云端</string>
     <string name="settings_local_note_full">本机设置 · 数据不会同步到云端</string>
     <string name="settings_clear_current_key">清除当前 Key</string>
-    <string name="settings_api_key_label">MiMo API Key</string>
+    <string name="settings_api_key_label">API Key</string>
     <string name="settings_api_key_replace_hint">输入新 Key 可替换当前配置</string>
 
     <!-- 创作台增强 -->
