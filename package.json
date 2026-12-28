@@ -1,6 +1,6 @@
 {
   "name": "mimo-voice-studio",
-  "version": "0.5.2",
+  "version": "0.5.3",
   "private": true,
   "scripts": {
     "dev": "next dev -H 127.0.0.1",
@@ -18,7 +18,10 @@
     "desktop:dist": "npm run build && npm run desktop:prepare && electron-builder --config electron-builder.yml --publish never --win nsis",
     "mobile:android:setup": "powershell -ExecutionPolicy Bypass -File mobile/android/setup-sdk.ps1 -AcceptLicenses",
     "mobile:android:build": "powershell -ExecutionPolicy Bypass -File mobile/android/build-apk.ps1",
-    "mobile:android:parity": "powershell -ExecutionPolicy Bypass -File mobile/android/parity-check.ps1"
+    "mobile:android:parity": "powershell -ExecutionPolicy Bypass -File mobile/android/parity-check.ps1",
+    "release:patch": "powershell -ExecutionPolicy Bypass -File scripts/release.ps1 -Bump patch",
+    "release:minor": "powershell -ExecutionPolicy Bypass -File scripts/release.ps1 -Bump minor",
+    "release:pack": "powershell -ExecutionPolicy Bypass -File scripts/release.ps1 -Bump patch -SkipPublish"
   },
   "dependencies": {
     "@breezystack/lamejs": "^1.2.7",

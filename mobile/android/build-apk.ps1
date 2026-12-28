@@ -5,7 +5,7 @@ $gradleHome = Join-Path $projectRoot '.gradle-mobile'
 $gradle = Join-Path $projectRoot '.gradle-dist\gradle-9.4.1\bin\gradle.bat'
 $outputDir = Join-Path $projectRoot 'dist-mobile'
 $sourceApk = Join-Path $PSScriptRoot 'app\build\outputs\apk\debug\app-debug.apk'
-$targetApk = Join-Path $outputDir 'ShengYu-Android-0.5.2.apk'
+$targetApk = Join-Path $outputDir 'ShengYu-Android-0.5.3.apk'
 
 if (-not (Test-Path -LiteralPath $gradle)) { throw '缺少 Gradle，请先运行 npm.cmd run mobile:android:setup。' }
 if (-not (Test-Path -LiteralPath (Join-Path $sdkRoot 'platforms\android-36\android.jar'))) { throw '缺少 Android SDK 36，请先运行 npm.cmd run mobile:android:setup。' }
