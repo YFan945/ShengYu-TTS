@@ -462,8 +462,15 @@ html[data-sidebar-collapsed="1"] .app-shell {
   border-color: var(--coral);
   box-shadow: 0 0 0 2px var(--coral-soft);
 }
-.sidebar-update-ring.busy .sidebar-update-img {
-  animation: spin 1.6s linear infinite;
+.sidebar-update-ring.busy {
+  background: var(--surface);
+  border-color: var(--accent-border);
+}
+.sidebar-update-spinner {
+  width: 24px;
+  height: 24px;
+  display: block;
+  animation: spin 0.95s linear infinite;
 }
 .sidebar-update-ring .update-dot {
   position: absolute;

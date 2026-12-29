@@ -254,16 +254,50 @@ export function Sidebar() {
             aria-expanded={updatePopoverOpen}
             title={ringTitle}
           >
-            {/* eslint-disable-next-line @next/next/no-img-element */}
-            <img
-              src="/update-badge.png"
-              alt=""
-              width={34}
-              height={34}
-              draggable={false}
-              className="sidebar-update-img"
-              aria-hidden="true"
-            />
+            {isBusy ? (
+              <svg
+                viewBox="0 0 32 32"
+                width="24"
+                height="24"
+                className="sidebar-update-spinner"
+                aria-hidden="true"
+              >
+                <defs>
+                  <linearGradient id="shengyu-update-spin-grad" x1="0%" y1="0%" x2="100%" y2="100%">
+                    <stop offset="0%" stopColor="var(--coral)" stopOpacity="1" />
+                    <stop offset="65%" stopColor="var(--coral)" stopOpacity="0.45" />
+                    <stop offset="100%" stopColor="var(--coral)" stopOpacity="0.06" />
+                  </linearGradient>
+                </defs>
+                <circle
+                  cx="16"
+                  cy="16"
+                  r="11"
+                  fill="none"
+                  stroke="var(--coral)"
+                  strokeOpacity="0.16"
+                  strokeWidth="2.8"
+                />
+                <path
+                  d="M16 5 A11 11 0 1 1 5.8 20.2"
+                  fill="none"
+                  stroke="url(#shengyu-update-spin-grad)"
+                  strokeWidth="2.8"
+                  strokeLinecap="round"
+                />
+              </svg>
+            ) : (
+              /* eslint-disable-next-line @next/next/no-img-element */
+              <img
+                src="/update-badge.png"
+                alt=""
+                width={34}
+                height={34}
+                draggable={false}
+                className="sidebar-update-img"
+                aria-hidden="true"
+              />
+            )}
             {isReady && <i className="update-dot" aria-hidden="true" />}
           </button>
         </div>
