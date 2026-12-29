@@ -182,7 +182,7 @@
     <string name="copy_script">复制文本</string>
     <string name="use_voice_again">用此音色创作</string>
     <string name="settings_about_title">关于</string>
-    <string name="settings_version_default">版本 0.6.3</string>
+    <string name="settings_version_default">版本 0.6.4</string>
     <string name="play_original_sample">播放克隆原始录音</string>
     <string name="edit_voice">修改</string>
     <string name="settings_reset_visuals">恢复默认</string>
