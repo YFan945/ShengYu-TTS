@@ -257,6 +257,7 @@ public class MainActivity extends Activity {
     private LinearLayout tagsContainer;
     private Button settingsResetButton;
     private Button settingsSaveButton;
+    private volatile boolean appInForeground = true;
 
     // 页面切换
     private View currentPage;
@@ -1648,6 +1649,7 @@ public class MainActivity extends Activity {
                     scheduleProjectSave();
                     loadRecentVersions();
                     setStatus("分段音频已生成。", false);
+                    notifyGenerationDone("声屿 · 分段音频已完成", "音频已保存，可返回试听或拼接。");
                     setBusy(false, null);
                     if (onDone != null) onDone.run();
                 });
@@ -2342,6 +2344,17 @@ public class MainActivity extends Activity {
         float scale = "small".equals(font) ? 0.875f : "large".equals(font) ? 1.125f : "extra-large".equals(font) ? 1.25f : 1f;
         scaleText(studioScreen, scale);
         int primary=themePrimaryColor();int soft=themeSoftColor(primary);
+        boolean dark=isDarkMode();
+        int bgStart=dark?android.graphics.Color.parseColor("#0F1117"):android.graphics.Color.WHITE;
+        int bgEnd=dark
+                ?android.graphics.Color.rgb(
+                        (int)(15*0.86f+android.graphics.Color.red(primary)*0.14f),
+                        (int)(17*0.86f+android.graphics.Color.green(primary)*0.14f),
+                        (int)(23*0.86f+android.graphics.Color.blue(primary)*0.14f))
+                :mixWithWhite(primary,0.91f);
+        studioScreen.setBackground(new android.graphics.drawable.GradientDrawable(
+                android.graphics.drawable.GradientDrawable.Orientation.TL_BR,
+                new int[]{bgStart,bgEnd}));
         applyThemeColors(studioScreen,primary,soft);
         int[] primaryButtons = {R.id.generate_button, R.id.share_button, R.id.settings_save_button};
         for (int id : primaryButtons) { View v=findViewById(id); if (v instanceof Button) ((Button)v).setBackgroundTintList(android.content.res.ColorStateList.valueOf(primary)); }
@@ -2660,7 +2673,7 @@ public class MainActivity extends Activity {
                 JSONObject body=new JSONObject(result.body);String data=body.getJSONArray("choices").getJSONObject(0).getJSONObject("message").getJSONObject("audio").getString("data");byte[] audio=Base64.decode(data,Base64.DEFAULT);
                 if(previewOnly){Uri uri=savePreviewAudio(audio,format,voice.id);if(voice.id.startsWith("system-"))getPreferencesStore().edit().putString("preview_"+voice.id,uri.toString()).apply();else mobileStore.setPreviewUri(voice.id,uri.toString());currentAudioUri=uri;runOnUiThread(()->{startPlayback(uri);setStatus("试听已生成并播放。",false);refreshStudioVoices(voice.id);});return;}
                 Uri saved=saveAudio(audio,format,voice.name,text);record=running;record.uri=saved.toString();record.fileName=displayName(saved);record.status="completed";record.usage=body.optJSONObject("usage")==null?"":body.optJSONObject("usage").toString();record.size=audio.length;record.elapsedMs=System.currentTimeMillis()-startedAt;record.durationMs=audioDuration(saved);mobileStore.addGeneration(record);currentAudioUri=saved;
-                runOnUiThread(()->{showResult(saved,format,audio.length);if(instant)setStatus("试听已生成并播放，同时保存到最近版本。",false);loadRecentVersions();});
+                runOnUiThread(()->{showResult(saved,format,audio.length);if(instant)setStatus("试听已生成并播放，同时保存到最近版本。",false);loadRecentVersions();notifyGenerationDone("声屿 · 音频生成完成",voice.name+" 的音频已保存到最近版本。");});
             }catch(Exception error){
                 if(!previewOnly){MobileStore.Generation failed=running;failed.status="failed";failed.error=errorMessage(error);failed.elapsedMs=System.currentTimeMillis()-startedAt;mobileStore.addGeneration(failed);}runOnUiThread(()->{setStatus(errorMessage(error),true);loadRecentVersions();});
             }finally{runOnUiThread(()->setBusy(false,null));}
@@ -3029,6 +3042,52 @@ public class MainActivity extends Activity {
             if (instantPreviewButton != null) instantPreviewButton.setText(R.string.instant_preview);
             if (generateButton != null) setBusy(false, null);
         }
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        appInForeground = true;
+    }
+
+    @Override
+    protected void onPause() {
+        appInForeground = false;
+        super.onPause();
+    }
+
+    private void notifyGenerationDone(String title, String body) {
+        if (appInForeground) return;
+        try {
+            if (android.os.Build.VERSION.SDK_INT >= 33 && checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+                return;
+            }
+            android.app.NotificationManager manager = (android.app.NotificationManager) getSystemService(NOTIFICATION_SERVICE);
+            if (manager == null) return;
+            String channelId = "shengyu_generation";
+            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O && manager.getNotificationChannel(channelId) == null) {
+                android.app.NotificationChannel channel = new android.app.NotificationChannel(
+                        channelId,
+                        "音频生成通知",
+                        android.app.NotificationManager.IMPORTANCE_DEFAULT);
+                manager.createNotificationChannel(channel);
+            }
+            android.app.Notification.Builder builder = android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O
+                    ? new android.app.Notification.Builder(this, channelId)
+                    : new android.app.Notification.Builder(this);
+            Intent launchIntent = new Intent(this, MainActivity.class);
+            launchIntent.setFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+            int flags = android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.M
+                    ? android.app.PendingIntent.FLAG_UPDATE_CURRENT | android.app.PendingIntent.FLAG_IMMUTABLE
+                    : android.app.PendingIntent.FLAG_UPDATE_CURRENT;
+            android.app.PendingIntent pending = android.app.PendingIntent.getActivity(this, 0, launchIntent, flags);
+            builder.setSmallIcon(R.mipmap.ic_launcher)
+                    .setContentTitle(title)
+                    .setContentText(body)
+                    .setAutoCancel(true)
+                    .setContentIntent(pending);
+            manager.notify((int) (System.currentTimeMillis() & 0x7fffffff), builder.build());
+        } catch (Exception ignored) { }
     }
 
     @Override

@@ -13,6 +13,7 @@ export default defineConfig([
   globalIgnores([
     ".next/**",
     ".desktop-runtime/**",
+    ".playwright-cli/**",
     ".trae/**",
     "dist-desktop*/**",
     "data/**",

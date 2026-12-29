@@ -372,3 +372,62 @@ voices:
 
 角色A：台词内容，可在句中自然加入 [停顿片刻] [轻笑] [叹气] [气声] 等细粒度标签。
 角色B（针对这一句的临时语气覆盖）：台词内容。`;
+
+/**
+ * 将长文本按段落和句末标点智能拆分为适合 TTS 分段合成的片段数组。
+ */
+export function splitLongTextIntoChunks(raw: string, maxChars = 320): string[] {
+  const normalized = raw.replace(/\r\n?/g, "\n").trim();
+  if (!normalized) return [];
+  const limit = Math.max(80, maxChars);
+  const paragraphs = normalized.split(/\n+/).map((p) => p.trim()).filter(Boolean);
+  const chunks: string[] = [];
+
+  for (const para of paragraphs) {
+    if (para.length <= limit) {
+      chunks.push(para);
+      continue;
+    }
+    // 按中英文句末标点切分，保留标点在句尾
+    const sentences = para.match(/[^。！？；.!?;…\n]+[。！？；.!?;…]*["”’」』）)]*/g) ?? [para];
+    let current = "";
+    for (const rawSentence of sentences) {
+      const sentence = rawSentence.trim();
+      if (!sentence) continue;
+      if (sentence.length > limit) {
+        if (current) {
+          chunks.push(current);
+          current = "";
+        }
+        // 单句超长时再按逗号/顿号或硬切
+        const subParts = sentence.match(/[^，、,;]+(?:[，、,;]+|$)/g) ?? [sentence];
+        let subBuf = "";
+        for (const sub of subParts) {
+          if (sub.length > limit) {
+            if (subBuf) { chunks.push(subBuf.trim()); subBuf = ""; }
+            for (let i = 0; i < sub.length; i += limit) {
+              chunks.push(sub.slice(i, i + limit).trim());
+            }
+          } else if ((subBuf + sub).length > limit) {
+            if (subBuf) chunks.push(subBuf.trim());
+            subBuf = sub;
+          } else {
+            subBuf += sub;
+          }
+        }
+        if (subBuf.trim()) chunks.push(subBuf.trim());
+        continue;
+      }
+      if (!current) {
+        current = sentence;
+      } else if (current.length + sentence.length <= limit) {
+        current += sentence;
+      } else {
+        chunks.push(current);
+        current = sentence;
+      }
+    }
+    if (current) chunks.push(current);
+  }
+  return chunks.filter(Boolean);
+}

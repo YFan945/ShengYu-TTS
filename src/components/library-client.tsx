@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { BadgeCheck, Heart, Library, Pencil, Plus, Save, Search, Trash2, WandSparkles, X } from "lucide-react";
 import { ConfirmDialog } from "@/components/confirm-dialog";
@@ -31,6 +31,7 @@ function voiceToneClass(item: VoiceAssetDto) {
 export function LibraryClient() {
   const [items, setItems] = useState<VoiceAssetDto[]>([]);
   const [filter, setFilter] = useState("all");
+  const [selectedTag, setSelectedTag] = useState("");
   const [query, setQuery] = useState("");
   const [message, setMessage] = useState("");
   const [loading, setLoading] = useState(true);
@@ -125,9 +126,24 @@ export function LibraryClient() {
     await load();
   }
 
+  const availableTags = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const item of items) {
+      for (const tag of item.tags || []) {
+        const clean = tag.trim();
+        if (clean) counts.set(clean, (counts.get(clean) || 0) + 1);
+      }
+    }
+    return [...counts.entries()]
+      .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0], "zh-CN"))
+      .slice(0, 18)
+      .map(([tag, count]) => ({ tag, count }));
+  }, [items]);
+
   const visible = items.filter((item) => {
     const byKind = filter === "all" || filter === item.origin || (filter === "design" && item.kind === "design" && item.origin === "user") || (filter === "clone" && item.kind === "clone") || (filter === "favorite" && item.favorite);
-    return byKind && (!query || `${item.name}${item.description}${item.tags.join("")}`.toLowerCase().includes(query.toLowerCase()));
+    const byTag = !selectedTag || item.tags.includes(selectedTag);
+    return byKind && byTag && (!query || `${item.name}${item.description}${item.tags.join("")}`.toLowerCase().includes(query.toLowerCase()));
   });
 
   return (
@@ -158,6 +174,29 @@ export function LibraryClient() {
             </label>
           </div>
 
+          {availableTags.length > 0 && (
+            <div className="library-tag-filter-row" role="group" aria-label="按标签筛选音色">
+              <button
+                type="button"
+                className={selectedTag === "" ? "library-tag-chip active" : "library-tag-chip"}
+                onClick={() => setSelectedTag("")}
+              >
+                全部标签
+              </button>
+              {availableTags.map(({ tag, count }) => (
+                <button
+                  key={tag}
+                  type="button"
+                  className={selectedTag === tag ? "library-tag-chip active" : "library-tag-chip"}
+                  onClick={() => setSelectedTag((curr) => (curr === tag ? "" : tag))}
+                >
+                  {tag}
+                  <span>{count}</span>
+                </button>
+              ))}
+            </div>
+          )}
+
           {message && <p className="status-message" role="status">{message}</p>}
 
           {loading ? (
@@ -185,7 +224,17 @@ export function LibraryClient() {
                   <p className="library-card-desc">{item.description}</p>
 
                   <div className="record-tags">
-                    {item.tags.slice(0, 6).map((tag) => <em key={tag}>{tag}</em>)}
+                    {item.tags.slice(0, 6).map((tag) => (
+                      <button
+                        key={tag}
+                        type="button"
+                        className={selectedTag === tag ? "record-tag-btn active" : "record-tag-btn"}
+                        onClick={() => setSelectedTag((curr) => (curr === tag ? "" : tag))}
+                        title={`按「${tag}」筛选`}
+                      >
+                        {tag}
+                      </button>
+                    ))}
                     {item.kind === "clone" && <em className="verified"><BadgeCheck size={12} />已授权</em>}
                   </div>
 

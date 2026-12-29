@@ -14,6 +14,7 @@ import {
   RefreshCw,
   Settings,
 } from "lucide-react";
+import pkg from "../../package.json";
 
 type UpdateState = {
   state: "idle" | "checking" | "downloading" | "downloaded" | "up-to-date" | "error";
@@ -42,7 +43,7 @@ const secondaryLinks = [
 
 const SIDEBAR_KEY = "shengyu-sidebar-collapsed";
 const RELEASES_URL = "https://github.com/YFan945/ShengYu-TTS/releases";
-const FALLBACK_VERSION = process.env.NEXT_PUBLIC_APP_VERSION || "0.5.3";
+const FALLBACK_VERSION = process.env.NEXT_PUBLIC_APP_VERSION || pkg.version;
 
 export function Sidebar() {
   const pathname = usePathname();

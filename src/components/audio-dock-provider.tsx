@@ -2,7 +2,7 @@
 
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { usePathname } from "next/navigation";
-import { ArrowDownToLine, GitCompareArrows, Pause, Play, Volume2, X } from "lucide-react";
+import { ArrowDownToLine, GitCompareArrows, Pause, Play, Repeat1, Volume2, X } from "lucide-react";
 import { playExclusiveAudio } from "@/lib/browser-audio";
 
 export interface DockTrack {
@@ -105,6 +105,7 @@ export function AudioDockProvider({ children }: { children: ReactNode }) {
   const [currentTime, setCurrentTime] = useState(0);
   const [duration, setDuration] = useState(0);
   const [speedIndex, setSpeedIndex] = useState(0);
+  const [loop, setLoop] = useState(false);
   const [peaks, setPeaks] = useState<number[] | null>(null);
   const [comparePair, setComparePair] = useState<DockTrack[]>([]);
   const [compareOpen, setCompareOpen] = useState(false);
@@ -228,16 +229,49 @@ export function AudioDockProvider({ children }: { children: ReactNode }) {
 
   const showDock = pathname === "/" && dockVisible;
 
+  useEffect(() => {
+    if (!showDock || !track?.src) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.ctrlKey || event.metaKey || event.altKey) return;
+      const target = event.target as HTMLElement | null;
+      const tag = target?.tagName;
+      if (
+        tag === "INPUT" ||
+        tag === "TEXTAREA" ||
+        tag === "SELECT" ||
+        tag === "BUTTON" ||
+        tag === "A" ||
+        target?.isContentEditable
+      ) {
+        return;
+      }
+      if (event.code === "Space") {
+        event.preventDefault();
+        togglePlay();
+      } else if (event.key === "ArrowLeft" || event.key === "ArrowRight") {
+        const el = audioRef.current;
+        if (!el || !Number.isFinite(el.duration) || el.duration <= 0) return;
+        event.preventDefault();
+        const delta = event.key === "ArrowRight" ? 5 : -5;
+        el.currentTime = Math.max(0, Math.min(el.duration, el.currentTime + delta));
+        setCurrentTime(el.currentTime);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [showDock, track?.src, togglePlay]);
+
   return (
     <AudioDockContext.Provider value={value}>
       {children}
       <audio
         ref={audioRef}
         src={track?.src || undefined}
+        loop={loop}
         preload="metadata"
         onPlay={() => setPlaying(true)}
         onPause={() => setPlaying(false)}
-        onEnded={() => { setPlaying(false); setCurrentTime(0); }}
+        onEnded={() => { if (!loop) { setPlaying(false); setCurrentTime(0); } }}
         onLoadedMetadata={(e) => setDuration(e.currentTarget.duration || 0)}
         onDurationChange={(e) => setDuration(e.currentTarget.duration || 0)}
         onTimeUpdate={(e) => { if (!draggingRef.current) setCurrentTime(e.currentTarget.currentTime); }}
@@ -344,9 +378,20 @@ export function AudioDockProvider({ children }: { children: ReactNode }) {
         <div className="dock-controls">
           <button
             type="button"
+            className={loop ? "dock-icon-btn active" : "dock-icon-btn"}
+            disabled={!track?.src}
+            onClick={() => setLoop((v) => !v)}
+            title={loop ? "关闭单曲循环" : "开启单曲循环"}
+            aria-label={loop ? "关闭单曲循环" : "开启单曲循环"}
+            aria-pressed={loop}
+          >
+            <Repeat1 size={15} />
+          </button>
+          <button
+            type="button"
             className="dock-speed-btn"
             onClick={() => setSpeedIndex((idx) => (idx + 1) % SPEEDS.length)}
-            title="切换倍速"
+            title="切换倍速（空格播放/暂停，左右方向键快退/快进 5 秒）"
             aria-label={`播放倍速 ${speed} 倍`}
           >
             {speed}×

@@ -5,6 +5,7 @@ import { createGeneration, getGeneration, toGenerationDto, updateGeneration } fr
 import { readDataFile, saveGeneratedAudio, wavDurationMs } from "@/lib/storage";
 import { MAX_MERGED_AUDIO_BYTES, mixWavSegments } from "@/lib/wav-merge";
 import { encodeWavAsMp3 } from "@/lib/mp3-encode";
+import { decodeMp3ToWav } from "@/lib/mp3-decode";
 import { buildSrt } from "@/lib/subtitles";
 import { buildContentDisposition, sanitizeFilenameSegment } from "@/lib/audio-filename";
 
@@ -40,12 +41,20 @@ export const POST = localApi(async function POST(request: Request) {
     if (!row || row.status !== "completed" || !row.audioPath || (parsed.data.projectId && row.projectId !== parsed.data.projectId)) {
       return NextResponse.json({ error: `第 ${i + 1} 段尚未完成生成或音频已缺失` }, { status: 400 });
     }
-    if (row.audioPath.endsWith(".mp3")) {
-      return NextResponse.json({ error: `第 ${i + 1} 段为 MP3 格式，多段拼接仅支持 WAV 片段` }, { status: 400 });
-    }
     const dto = toGenerationDto(row);
-    const bytes = await readDataFile(row.audioPath).catch(() => null);
-    if (!bytes) return NextResponse.json({ error: "第 " + (i + 1) + " 段音频文件已缺失，请重新生成该段" }, { status: 400 });
+    const rawBytes = await readDataFile(row.audioPath).catch(() => null);
+    if (!rawBytes) return NextResponse.json({ error: "第 " + (i + 1) + " 段音频文件已缺失，请重新生成该段" }, { status: 400 });
+    let bytes = rawBytes;
+    if (row.audioPath.toLowerCase().endsWith(".mp3")) {
+      try {
+        bytes = await decodeMp3ToWav(rawBytes);
+      } catch (error) {
+        return NextResponse.json(
+          { error: `第 ${i + 1} 段 MP3 解码失败：${error instanceof Error ? error.message : "音频格式异常"}` },
+          { status: 400 },
+        );
+      }
+    }
     totalBytes += bytes.byteLength;
     if (totalBytes > MAX_MERGED_AUDIO_BYTES) return NextResponse.json({ error: "所选音频超过 160 MB，请分批导出" }, { status: 413 });
     items.push({ bytes, pauseMs: seg.pauseMs });

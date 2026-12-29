@@ -75,12 +75,54 @@ export function concatWavBuffers(items: Array<{ bytes: Buffer; pauseMs?: number 
   return mixWavSegments(items, targetRate).wav;
 }
 
-export function mixWavSegments(items: Array<{ bytes: Buffer; pauseMs?: number }>, targetRate = 24000) {
+/**
+ * 对单个音频片段执行响度均衡（目标约 -16 dBFS，带峰值限幅防削波）与首尾 8ms 防爆音微淡入淡出。
+ */
+function normalizeAndFadeSegment(samples: Int16Array, sampleRate: number): Int16Array {
+  if (samples.length === 0) return samples;
+  let sumSq = 0;
+  let peak = 0;
+  for (let i = 0; i < samples.length; i += 1) {
+    const norm = samples[i] / 32768;
+    const abs = Math.abs(norm);
+    if (abs > peak) peak = abs;
+    sumSq += norm * norm;
+  }
+  const rms = Math.sqrt(sumSq / samples.length);
+  let gain = 1;
+  if (rms >= 0.005 && peak > 0) {
+    const targetRms = 0.16;
+    const rawGain = targetRms / rms;
+    const maxSafeGain = 0.94 / peak;
+    gain = Math.min(maxSafeGain, Math.max(0.45, Math.min(2.8, rawGain)));
+  }
+
+  const out = new Int16Array(samples.length);
+  const fadeSamples = Math.min(Math.round(sampleRate * 0.008), Math.floor(samples.length / 4));
+  for (let i = 0; i < samples.length; i += 1) {
+    let env = 1;
+    if (fadeSamples > 0) {
+      if (i < fadeSamples) env = i / fadeSamples;
+      else if (i >= samples.length - fadeSamples) env = (samples.length - 1 - i) / fadeSamples;
+    }
+    const scaled = Math.round(samples[i] * gain * env);
+    out[i] = Math.max(-32768, Math.min(32767, scaled));
+  }
+  return out;
+}
+
+export function mixWavSegments(
+  items: Array<{ bytes: Buffer; pauseMs?: number }>,
+  targetRate = 24000,
+  options: { normalize?: boolean } = {},
+) {
   if (!items.length) throw new Error("请至少选择一段音频进行拼接");
+  const shouldNormalize = options.normalize !== false;
   const parsed = items.map((item) => {
     const wav = parseWavToMonoPcm16(item.bytes);
+    const resampled = resampleLinear(wav.samples, wav.sampleRate, targetRate);
     return {
-      samples: resampleLinear(wav.samples, wav.sampleRate, targetRate),
+      samples: shouldNormalize ? normalizeAndFadeSegment(resampled, targetRate) : resampled,
       pauseMs: Math.max(0, Math.min(5000, Math.round(item.pauseMs ?? 0))),
     };
   });

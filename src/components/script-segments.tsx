@@ -9,6 +9,7 @@ import {
   Combine,
   Copy,
   FileText,
+  GripVertical,
   LoaderCircle,
   Pause,
   Play,
@@ -196,6 +197,8 @@ export function ScriptSegmentsEditor({
   const [voiceOverrides, setVoiceOverrides] = useState<Record<string, string>>({});
   const [directionOverrides, setDirectionOverrides] = useState<Record<string, string>>({});
   const [expandedIds, setExpandedIds] = useState<Record<string, boolean>>({});
+  const [draggingId, setDraggingId] = useState<string | null>(null);
+  const [dragOverId, setDragOverId] = useState<string | null>(null);
   const [copiedPrompt, setCopiedPrompt] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
@@ -223,6 +226,17 @@ export function ScriptSegmentsEditor({
 
   function toggleOverride(id: string) {
     setExpandedIds((prev) => ({ ...prev, [id]: !prev[id] }));
+  }
+
+  function reorderSegment(fromId: string, toId: string) {
+    if (!fromId || !toId || fromId === toId) return;
+    const fromIndex = segments.findIndex((s) => s.id === fromId);
+    const toIndex = segments.findIndex((s) => s.id === toId);
+    if (fromIndex < 0 || toIndex < 0 || fromIndex === toIndex) return;
+    const next = [...segments];
+    const [moved] = next.splice(fromIndex, 1);
+    next.splice(toIndex, 0, moved);
+    onChange(next);
   }
 
   function openImportModal() {
@@ -422,8 +436,45 @@ export function ScriptSegmentsEditor({
               const isDockPlaying = Boolean(seg.generationId && dock.track?.id === seg.generationId && dock.playing);
 
               return (
-                <article key={seg.id} className={isReady ? "segment-card ready" : "segment-card"}>
+                <article
+                  key={seg.id}
+                  className={`segment-card${isReady ? " ready" : ""}${draggingId === seg.id ? " dragging" : ""}${dragOverId === seg.id && draggingId !== seg.id ? " drag-over" : ""}`}
+                  draggable={!busy}
+                  onDragStart={(e) => {
+                    const target = e.target as HTMLElement | null;
+                    if (target && (target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.tagName === "SELECT")) {
+                      e.preventDefault();
+                      return;
+                    }
+                    setDraggingId(seg.id);
+                    e.dataTransfer.effectAllowed = "move";
+                    e.dataTransfer.setData("text/plain", seg.id);
+                  }}
+                  onDragOver={(e) => {
+                    if (!draggingId || draggingId === seg.id) return;
+                    e.preventDefault();
+                    e.dataTransfer.dropEffect = "move";
+                    if (dragOverId !== seg.id) setDragOverId(seg.id);
+                  }}
+                  onDragLeave={() => {
+                    if (dragOverId === seg.id) setDragOverId(null);
+                  }}
+                  onDrop={(e) => {
+                    e.preventDefault();
+                    const sourceId = draggingId || e.dataTransfer.getData("text/plain");
+                    reorderSegment(sourceId, seg.id);
+                    setDraggingId(null);
+                    setDragOverId(null);
+                  }}
+                  onDragEnd={() => {
+                    setDraggingId(null);
+                    setDragOverId(null);
+                  }}
+                >
                   <div className="segment-head">
+                    <span className="seg-drag-handle" title="拖拽调整段落顺序" aria-hidden="true">
+                      <GripVertical size={13} />
+                    </span>
                     <span className="segment-index">#{index + 1}</span>
                     <input
                       className="segment-role-input"

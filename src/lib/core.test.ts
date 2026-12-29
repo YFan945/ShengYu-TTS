@@ -14,6 +14,9 @@ import { QueueCancelledError, Semaphore } from "@/lib/queue";
 import { createRangeAudioResponse } from "@/lib/audio-response";
 import { buildContentDisposition, buildReadableAudioFilename } from "@/lib/audio-filename";
 import { concatWavBuffers } from "@/lib/wav-merge";
+import { encodeWavAsMp3 } from "@/lib/mp3-encode";
+import { decodeMp3ToWav } from "@/lib/mp3-decode";
+import { splitLongTextIntoChunks } from "@/lib/script-dialogue";
 
 describe("MiMo 请求映射", () => {
   it("将预置音色的导演指令放在 user、正文放在 assistant", () => {
@@ -317,5 +320,56 @@ describe("可读文件名与多段 WAV 拼接", () => {
 
   it("非 WAV 音频在拼接时抛出清晰错误", () => {
     expect(() => concatWavBuffers([{ bytes: Buffer.from("ID3notwav"), pauseMs: 200 }])).toThrow("仅支持拼接 WAV");
+  });
+
+  it("支持将 MP3 片段解码为 WAV 并与 WAV 片段无缝拼接", async () => {
+    const seg1Wav = pcm16ToWav(Buffer.alloc(24000 * 2 * 0.5), 24000);
+    const seg1Mp3 = encodeWavAsMp3(seg1Wav);
+    const decoded = await decodeMp3ToWav(seg1Mp3);
+    const seg2Wav = pcm16ToWav(Buffer.alloc(24000 * 2 * 0.5), 24000);
+    const merged = concatWavBuffers([
+      { bytes: decoded, pauseMs: 300 },
+      { bytes: seg2Wav, pauseMs: 0 },
+    ], 24000);
+    const duration = wavDurationMs(merged);
+    expect(duration).toBeGreaterThanOrEqual(1150);
+    expect(duration).toBeLessThanOrEqual(1550);
+  });
+
+  it("多段拼接时自动均衡高低音量的响度并在段首尾施加防爆音淡变", () => {
+    const makeTone = (amplitude: number, sampleRate = 24000, seconds = 0.25) => {
+      const len = Math.round(sampleRate * seconds);
+      const pcm = Buffer.alloc(len * 2);
+      for (let i = 0; i < len; i += 1) {
+        const sample = Math.round(Math.sin((2 * Math.PI * 440 * i) / sampleRate) * amplitude);
+        pcm.writeInt16LE(sample, i * 2);
+      }
+      return pcm16ToWav(pcm, sampleRate);
+    };
+    const quiet = makeTone(2200);
+    const loud = makeTone(22000);
+    const merged = concatWavBuffers([
+      { bytes: quiet, pauseMs: 100 },
+      { bytes: loud, pauseMs: 0 },
+    ], 24000);
+    // 段首第 1 个样本经淡入应为 0（防爆音）
+    expect(merged.readInt16LE(44)).toBe(0);
+    // 较轻的第一段中段幅值应明显抬升，且不削波
+    let seg1Peak = 0;
+    for (let i = 1000; i < 4000; i += 1) {
+      seg1Peak = Math.max(seg1Peak, Math.abs(merged.readInt16LE(44 + i * 2)));
+    }
+    expect(seg1Peak).toBeGreaterThan(4000);
+    expect(seg1Peak).toBeLessThanOrEqual(32767);
+  });
+
+  it("能按段落与句末标点将长文本智能拆分为不超过上限的多段", () => {
+    const longText = `${"第一段海风吹过灯塔。".repeat(25)}\n\n${"第二段渡轮靠岸了！".repeat(25)}`;
+    const chunks = splitLongTextIntoChunks(longText, 120);
+    expect(chunks.length).toBeGreaterThan(3);
+    for (const chunk of chunks) {
+      expect(chunk.length).toBeLessThanOrEqual(120);
+    }
+    expect(chunks.join("")).toBe(longText.replace(/\n+/g, ""));
   });
 });

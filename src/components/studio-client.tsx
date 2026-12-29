@@ -39,6 +39,7 @@ import { GenerationDetailDrawer } from "@/components/generation-detail-drawer";
 import { InlineAudioPreview } from "@/components/inline-audio-preview";
 import { MimoConsoleLink } from "@/components/mimo-console-link";
 import { RoleCastPanel, ScriptSegmentsEditor } from "@/components/script-segments";
+import { splitLongTextIntoChunks } from "@/lib/script-dialogue";
 import { VoicePreviewButton } from "@/components/voice-preview-button";
 import { WaveRibbon } from "@/components/wave-ribbon";
 import {
@@ -791,6 +792,24 @@ export function StudioClient() {
     }
   }
 
+  function splitSingleTextToSegments() {
+    const chunks = splitLongTextIntoChunks(text, 320);
+    if (chunks.length < 2) return;
+    const targetVoiceId = selectedVoice?.id || voices[0]?.id || "";
+    const nextSegments: ScriptSegment[] = chunks.map((chunk, idx) => ({
+      id: typeof crypto !== "undefined" && crypto.randomUUID ? crypto.randomUUID() : `seg-${Date.now()}-${idx}`,
+      role: "旁白",
+      voiceAssetId: targetVoiceId,
+      direction: direction.trim(),
+      text: chunk,
+      pauseMs: defaultPauseMs,
+    }));
+    updateSegmentsWithFailureCleanup(nextSegments);
+    setScriptMode("segments");
+    if (project) writeProjectScriptMode(project.id, "segments");
+    setMessage(`已将长文本智能拆分为 ${nextSegments.length} 段脚本，可逐段或批量合成。`);
+  }
+
   function updateSegmentsWithFailureCleanup(next: ScriptSegment[]) {
     setSegmentFailures((current) => Object.fromEntries(next.flatMap((segment) => {
       const previous = segments.find((item) => item.id === segment.id);
@@ -1235,6 +1254,15 @@ export function StudioClient() {
                       <span className="cue-dir-text" title={direction}>{direction}</span>
                     )}
                   </div>
+
+                  {text.trim().length >= 500 && (
+                    <div className="long-text-banner" role="status">
+                      <span>当前文本共 {text.trim().length.toLocaleString()} 字，拆分为多段合成更稳定且支持分段试听与拼接。</span>
+                      <button type="button" className="button ghost compact-btn" onClick={splitSingleTextToSegments}>
+                        <Layers size={13} />一键拆分到多段
+                      </button>
+                    </div>
+                  )}
 
                   {/* Pure Writing Area */}
                   <div className="doc-editor-body">
