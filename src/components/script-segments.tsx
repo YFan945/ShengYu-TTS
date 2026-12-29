@@ -225,6 +225,7 @@ export function ScriptSegmentsEditor({
   const [voiceOverrides, setVoiceOverrides] = useState<Record<string, string>>({});
   const [directionOverrides, setDirectionOverrides] = useState<Record<string, string>>({});
   const [expandedIds, setExpandedIds] = useState<Record<string, boolean>>({});
+  const [dragArmedId, setDragArmedId] = useState<string | null>(null);
   const [draggingId, setDraggingId] = useState<string | null>(null);
   const [dragOverId, setDragOverId] = useState<string | null>(null);
   const [copiedPrompt, setCopiedPrompt] = useState(false);
@@ -537,10 +538,9 @@ export function ScriptSegmentsEditor({
                 <article
                   key={seg.id}
                   className={`segment-card${isReady ? " ready" : ""}${draggingId === seg.id ? " dragging" : ""}${dragOverId === seg.id && draggingId !== seg.id ? " drag-over" : ""}`}
-                  draggable={!busy}
+                  draggable={!busy && dragArmedId === seg.id}
                   onDragStart={(e) => {
-                    const target = e.target as HTMLElement | null;
-                    if (target && (target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.tagName === "SELECT")) {
+                    if (dragArmedId !== seg.id) {
                       e.preventDefault();
                       return;
                     }
@@ -564,17 +564,25 @@ export function ScriptSegmentsEditor({
                     stopDragAutoScroll();
                     const sourceId = draggingId || e.dataTransfer.getData("text/plain");
                     reorderSegment(sourceId, seg.id);
+                    setDragArmedId(null);
                     setDraggingId(null);
                     setDragOverId(null);
                   }}
                   onDragEnd={() => {
                     stopDragAutoScroll();
+                    setDragArmedId(null);
                     setDraggingId(null);
                     setDragOverId(null);
                   }}
                 >
                   <div className="segment-head">
-                    <span className="seg-drag-handle" title="拖拽调整段落顺序" aria-hidden="true">
+                    <span
+                      className="seg-drag-handle"
+                      title="按住此处拖拽调整段落顺序"
+                      aria-hidden="true"
+                      onPointerDown={() => { if (!busy) setDragArmedId(seg.id); }}
+                      onPointerUp={() => setDragArmedId(null)}
+                    >
                       <GripVertical size={13} />
                     </span>
                     <span className="segment-index">#{index + 1}</span>

@@ -144,6 +144,8 @@ export function StudioClient() {
   const [scriptMode, setScriptMode] = useState<ScriptMode>("single");
   const [mobileDrawer, setMobileDrawer] = useState<MobileDrawer>("none");
   const [showAllTags, setShowAllTags] = useState(false);
+  const [visibleQuickCount, setVisibleQuickCount] = useState(4);
+  const tagRowRef = useRef<HTMLDivElement>(null);
   const [voicePickerOpen, setVoicePickerOpen] = useState(false);
 
   const [voices, setVoices] = useState<VoiceAssetDto[]>([]);
@@ -788,6 +790,32 @@ export function StudioClient() {
     }
   }
 
+  useEffect(() => {
+    const el = tagRowRef.current;
+    if (!el || showAllTags) return;
+    const recompute = () => {
+      const width = el.clientWidth;
+      if (width <= 0) return;
+      const reserved = 78 + 56 + 88 + (selectedVoice?.capabilities.singing ? 72 : 0) + 20;
+      let remaining = width - reserved;
+      let count = 0;
+      for (const tag of quickTags) {
+        const pillWidth = Math.ceil(tag.length * 12.5 + 34);
+        if (remaining >= pillWidth) {
+          remaining -= pillWidth;
+          count += 1;
+        } else {
+          break;
+        }
+      }
+      setVisibleQuickCount(Math.max(1, count));
+    };
+    recompute();
+    const observer = new ResizeObserver(recompute);
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [showAllTags, selectedVoice?.capabilities.singing, scriptMode, panel]);
+
   function splitSingleTextToSegments() {
     const chunks = splitLongTextIntoChunks(text, 320);
     if (chunks.length < 2) return;
@@ -1292,9 +1320,9 @@ export function StudioClient() {
 
                   {/* Anchored Bottom Action & Emotion Tags Bar */}
                   <footer className="doc-editor-footer">
-                    <div className="doc-tag-row">
+                    <div ref={tagRowRef} className={showAllTags ? "doc-tag-row expanded" : "doc-tag-row"}>
                       <span className="doc-tag-label">细粒度标签:</span>
-                      {(showAllTags ? allAudioTags : quickTags).map((tag, idx) => (
+                      {(showAllTags ? allAudioTags : quickTags.slice(0, visibleQuickCount)).map((tag, idx) => (
                         <button key={tag} type="button" className={`tag-pill tag-tone-${(idx % 4) + 1}`} onClick={() => insertTag(tag)}>
                           [{tag}]
                         </button>

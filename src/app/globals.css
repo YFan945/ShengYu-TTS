@@ -98,9 +98,10 @@ html[data-theme="amber"] {
   --tab-3-soft: #f0eeff;
 }
 
-html[data-font-size="small"] body { zoom: 0.94; }
-html[data-font-size="large"] body { zoom: 1.07; }
-html[data-font-size="extra-large"] body { zoom: 1.14; }
+html { --ui-zoom: 1; }
+html[data-font-size="small"] { --ui-zoom: 0.94; }
+html[data-font-size="large"] { --ui-zoom: 1.07; }
+html[data-font-size="extra-large"] { --ui-zoom: 1.14; }
 
 html[data-appearance="dark"] {
   color-scheme: dark;
@@ -209,7 +210,9 @@ html {
   color-scheme: light;
 }
 body {
-  height: 100dvh;
+  zoom: var(--ui-zoom);
+  width: calc(100vw / var(--ui-zoom));
+  height: calc(100dvh / var(--ui-zoom));
   margin: 0;
   overflow: hidden;
   color: var(--ink);
@@ -241,7 +244,7 @@ button:focus-visible, a:focus-visible, input:focus-visible, textarea:focus-visib
    App Shell (Linear Left Rail + Main Workspace + Persistent Bottom Dock)
    ========================================================================= */
 .app-shell {
-  height: 100dvh;
+  height: 100%;
   display: grid;
   grid-template-columns: 224px minmax(0, 1fr);
   overflow: hidden;
@@ -269,13 +272,13 @@ html[data-sidebar-collapsed="1"] .app-shell {
 
 /* Sidebar */
 .sidebar {
-  height: 100dvh;
+  height: 100%;
   display: flex;
   flex-direction: column;
   border-right: 1px solid var(--line);
   background: var(--sidebar);
   user-select: none;
-  overflow: hidden;
+  overflow: visible;
   z-index: 25;
 }
 .sidebar-brand-row {
@@ -463,9 +466,9 @@ html[data-sidebar-collapsed="1"] .app-shell {
 }
 
 .sidebar-update-popover {
-  position: fixed;
-  left: 14px;
-  bottom: 58px;
+  position: absolute;
+  left: 10px;
+  bottom: calc(100% + 6px);
   width: 224px;
   padding: 13px 14px;
   border: 1px solid var(--line-strong);
@@ -1161,7 +1164,7 @@ select option { color: var(--ink); background: var(--surface); }
   flex: 1;
   min-height: 0;
   display: grid;
-  grid-template-columns: clamp(276px, 20%, 312px) minmax(420px, 1fr) clamp(356px, 29%, 450px);
+  grid-template-columns: clamp(244px, 20%, 304px) minmax(320px, 1fr) clamp(300px, 28%, 440px);
   overflow: hidden;
 }
 .studio-left-panel {
@@ -1457,15 +1460,23 @@ select option { color: var(--ink); background: var(--surface); }
 }
 .doc-tag-row {
   display: flex;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   align-items: center;
   gap: 5px;
+  min-width: 0;
+  overflow: hidden;
 }
-.doc-tag-label { color: var(--faint); font-size: 12px; margin-right: 3px; }
+.doc-tag-row.expanded {
+  flex-wrap: wrap;
+  overflow: visible;
+}
+.doc-tag-label { color: var(--faint); font-size: 12px; margin-right: 3px; white-space: nowrap; flex-shrink: 0; }
 .tag-pill {
   padding: 4px 9px;
   border: 1px solid var(--line);
   border-radius: 7px;
+  white-space: nowrap;
+  flex-shrink: 0;
   background: var(--surface-muted);
   color: var(--muted);
   display: inline-flex;
@@ -1518,6 +1529,8 @@ select option { color: var(--ink); background: var(--surface); }
   align-items: center;
   gap: 4px;
   font-size: 12px;
+  white-space: nowrap;
+  flex-shrink: 0;
   font-weight: 580;
   cursor: pointer;
 }
@@ -2182,7 +2195,7 @@ select option { color: var(--ink); background: var(--surface); }
 .detail-backdrop { justify-content: flex-end; padding: 0; }
 .modal-panel {
   width: min(680px, 100%);
-  max-height: 88dvh;
+  max-height: calc(88dvh / var(--ui-zoom));
   border: 1px solid var(--line);
   border-radius: 18px;
   background: var(--surface);
@@ -3084,7 +3097,7 @@ select option { color: var(--ink); background: var(--surface); }
 
 .shengyu-dialog-backdrop { z-index: 120; }
 .shengyu-dialog {
-  width: min(468px, calc(100vw - 32px));
+  width: min(468px, calc(100vw / var(--ui-zoom) - 32px));
   padding: 22px 24px 20px;
   border: 1px solid var(--line-strong);
   border-radius: 18px;
@@ -3192,7 +3205,7 @@ select option { color: var(--ink); background: var(--surface); }
 }
 
 .confirm-dialog {
-  width: min(400px, calc(100vw - 32px));
+  width: min(400px, calc(100vw / var(--ui-zoom) - 32px));
   padding: 22px;
   border: 1px solid var(--line-strong);
   border-radius: 18px;
