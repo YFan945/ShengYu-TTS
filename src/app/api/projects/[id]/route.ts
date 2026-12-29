@@ -3,7 +3,7 @@ import { eq, sql } from "drizzle-orm";
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { db } from "@/lib/db";
-import { projects } from "@/lib/db/schema";
+import { generations, projects } from "@/lib/db/schema";
 
 export const runtime = "nodejs";
 
@@ -32,6 +32,7 @@ export const DELETE = localApi(async function DELETE(_: Request, { params }: { p
     if (!existing) return 404;
     const count = tx.select({ total: sql<number>`count(*)` }).from(projects).get();
     if (Number(count?.total || 0) <= 1) return 409;
+    tx.update(generations).set({ projectId: null }).where(eq(generations.projectId, id)).run();
     tx.delete(projects).where(eq(projects.id, id)).run();
     return 204;
   }, { behavior: "immediate" });

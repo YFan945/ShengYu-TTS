@@ -227,7 +227,18 @@ export function AudioDockProvider({ children }: { children: ReactNode }) {
   );
   const bars = peaks || fallbackBars;
 
-  const showDock = pathname === "/" && dockVisible;
+  const showDock = (pathname === "/" && dockVisible) || (pathname === "/history" && Boolean(track));
+
+  const dismissHistoryDock = useCallback(() => {
+    const el = audioRef.current;
+    if (el) {
+      el.pause();
+      el.currentTime = 0;
+    }
+    setPlaying(false);
+    setCurrentTime(0);
+    setTrack(null);
+  }, []);
 
   useEffect(() => {
     if (!showDock || !track?.src) return;
@@ -415,6 +426,11 @@ export function AudioDockProvider({ children }: { children: ReactNode }) {
             <span className="dock-icon-btn muted" aria-hidden="true">
               <Volume2 size={15} />
             </span>
+          )}
+          {pathname === "/history" && (
+            <button type="button" className="dock-icon-btn" onClick={dismissHistoryDock} title="收起播放栏" aria-label="收起播放栏">
+              <X size={15} />
+            </button>
           )}
         </div>
       </footer>

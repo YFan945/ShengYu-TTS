@@ -1125,7 +1125,7 @@ public class MainActivity extends Activity {
                     inVoices = false;
                     java.util.regex.Matcher pm = java.util.regex.Pattern.compile("^pause\\s*:\\s*(\\d+)").matcher(trimmed);
                     if (pm.find()) {
-                        try { parsedPauseMs = Math.max(0, Math.min(3000, Integer.parseInt(pm.group(1)))); } catch (Exception ignored) {}
+                        try { parsedPauseMs = Math.max(0, Math.min(5000, Integer.parseInt(pm.group(1)))); } catch (Exception ignored) {}
                     }
                     continue;
                 }
@@ -2078,7 +2078,7 @@ public class MainActivity extends Activity {
         dialog.setOnShowListener(ignored->dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(view->{String nextName=name.getText().toString().trim();if(nextName.isEmpty()){name.setError("请输入音色名称");return;}String nextNote=note.getText().toString().trim();String nextTags=normalizeTagCsv(tagsEdit.getText().toString());if("design".equals(voice.kind)&&!nextNote.equals(voice.description)&&!voice.previewUri.isEmpty())deletePrivateUri(voice.previewUri);mobileStore.updateVoiceMetadata(voice.id,nextName,nextNote,nextTags);dialog.dismiss();loadLibraryPage();refreshStudioVoices(voice.id);Toast.makeText(this,"音色信息与标签已更新",Toast.LENGTH_SHORT).show();}));dialog.show();
     }
 
-    private void deletePrivateUri(String value){if(value==null||value.isEmpty())return;try{Uri uri=Uri.parse(value);if("file".equals(uri.getScheme())){File file=new File(uri.getPath());if(file.getAbsolutePath().startsWith(getFilesDir().getAbsolutePath()))file.delete();}}catch(Exception ignored){}}
+    private void deletePrivateUri(String value){if(value==null||value.isEmpty())return;try{Uri uri=Uri.parse(value);if("file".equals(uri.getScheme())){File file=new File(uri.getPath());String root=getFilesDir().getCanonicalPath()+File.separator;if(file.getCanonicalPath().startsWith(root))file.delete();}}catch(Exception ignored){}}
     
     private void refreshHistoryProjectFilter() {
         int prevPos = historyProjectFilter.getSelectedItemPosition();

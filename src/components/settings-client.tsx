@@ -165,7 +165,7 @@ export function SettingsClient() {
       setSettings(merged);
       setApiKeyConfigured(body.connection.apiKeyConfigured);
       setSavedApiBase(body.connection.apiBase);
-      setApiBase(body.connection.apiBase);
+      if ("apiBase" in patch) setApiBase(body.connection.apiBase);
       broadcast(merged);
       flashSaved(savedLabel);
       return body as Payload;

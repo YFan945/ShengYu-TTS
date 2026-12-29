@@ -40,10 +40,29 @@ export async function saveVoicePreview(id: string, bytes: Buffer): Promise<strin
 }
 
 export function wavDurationMs(bytes: Buffer): number | null {
-  if (bytes.length < 44 || bytes.subarray(0, 4).toString() !== "RIFF") return null;
-  const rate = bytes.readUInt32LE(24); const channels = bytes.readUInt16LE(22); const bits = bytes.readUInt16LE(34);
-  const dataSize = bytes.readUInt32LE(40); const bytesPerSecond = rate * channels * (bits / 8);
-  return bytesPerSecond ? Math.round(dataSize / bytesPerSecond * 1000) : null;
+  if (bytes.length < 44 || bytes.subarray(0, 4).toString("ascii") !== "RIFF" || bytes.subarray(8, 12).toString("ascii") !== "WAVE") {
+    return null;
+  }
+  let offset = 12;
+  let bytesPerSecond = 0;
+  let dataSize = -1;
+  while (offset + 8 <= bytes.length) {
+    const chunkId = bytes.subarray(offset, offset + 4).toString("ascii");
+    const chunkSize = bytes.readUInt32LE(offset + 4);
+    const bodyStart = offset + 8;
+    if (chunkId === "fmt " && chunkSize >= 16 && bodyStart + 16 <= bytes.length) {
+      const channels = bytes.readUInt16LE(bodyStart + 2);
+      const rate = bytes.readUInt32LE(bodyStart + 4);
+      const bits = bytes.readUInt16LE(bodyStart + 14);
+      bytesPerSecond = rate * channels * (bits / 8);
+    } else if (chunkId === "data") {
+      dataSize = Math.min(chunkSize, Math.max(0, bytes.length - bodyStart));
+      break;
+    }
+    if (bodyStart + chunkSize > bytes.length) break;
+    offset = bodyStart + chunkSize + (chunkSize & 1);
+  }
+  return bytesPerSecond > 0 && dataSize >= 0 ? Math.round((dataSize / bytesPerSecond) * 1000) : null;
 }
 
 export async function readDataFile(relativePath: string): Promise<Buffer> {

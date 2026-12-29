@@ -26,3 +26,17 @@ export async function decodeMp3ToWav(bytes: Buffer): Promise<Buffer> {
     decoder.free();
   }
 }
+
+export async function mp3DurationMs(bytes: Buffer): Promise<number | null> {
+  const decoder = new MPEGDecoder({ enableGapless: true });
+  try {
+    await decoder.ready;
+    const decoded = decoder.decode(new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength));
+    if (!decoded.sampleRate || decoded.samplesDecoded <= 0) return null;
+    return Math.round((decoded.samplesDecoded / decoded.sampleRate) * 1000);
+  } catch {
+    return null;
+  } finally {
+    decoder.free();
+  }
+}

@@ -24,7 +24,7 @@ export function ClonePanel({ onCreated }: { onCreated: (id?: string) => void }) 
   const [saveLocked, setSaveLocked] = useState(false);
   const [message, setMessage] = useState("");
   const [feedback, setFeedback] = useState<{ tone: "success" | "warning"; text: string } | null>(null);
-  const recorderRef = useRef<{ stream: MediaStream; context: AudioContext; processor: ScriptProcessorNode; chunks: Float32Array[] } | null>(null);
+  const recorderRef = useRef<{ stream: MediaStream; context: AudioContext; processor: ScriptProcessorNode; muteGain: GainNode; chunks: Float32Array[] } | null>(null);
   const saveGuardRef = useRef(false);
 
   // 样本试听地址的生命周期跟着文件走，卸载时释放，避免每次渲染泄漏 Object URL。
@@ -46,6 +46,7 @@ export function ClonePanel({ onCreated }: { onCreated: (id?: string) => void }) 
     const recorder = recorderRef.current;
     if (!recorder) return;
     recorder.processor.disconnect();
+    recorder.muteGain.disconnect();
     recorder.stream.getTracks().forEach((track) => track.stop());
     void recorder.context.close().catch(() => undefined);
     recorderRef.current = null;
@@ -67,10 +68,14 @@ export function ClonePanel({ onCreated }: { onCreated: (id?: string) => void }) 
       const context = new AudioContext();
       const source = context.createMediaStreamSource(stream);
       const processor = context.createScriptProcessor(4096, 1, 1);
+      const muteGain = context.createGain();
+      muteGain.gain.value = 0;
       const chunks: Float32Array[] = [];
       processor.onaudioprocess = (event) => chunks.push(new Float32Array(event.inputBuffer.getChannelData(0)));
-      source.connect(processor); processor.connect(context.destination);
-      recorderRef.current = { stream, context, processor, chunks };
+      source.connect(processor);
+      processor.connect(muteGain);
+      muteGain.connect(context.destination);
+      recorderRef.current = { stream, context, processor, muteGain, chunks };
       setRecording(true); setRecordSeconds(0); setMessage("正在录音，请保持环境安静");
     } catch (error) {
       const denied = error instanceof DOMException && (error.name === "NotAllowedError" || error.name === "SecurityError");
@@ -81,7 +86,9 @@ export function ClonePanel({ onCreated }: { onCreated: (id?: string) => void }) 
   async function teardownRecording(): Promise<{ chunks: Float32Array[]; sampleRate: number } | null> {
     const recorder = recorderRef.current;
     if (!recorder) return null;
-    recorder.processor.disconnect(); recorder.stream.getTracks().forEach((track) => track.stop());
+    recorder.processor.disconnect();
+    recorder.muteGain.disconnect();
+    recorder.stream.getTracks().forEach((track) => track.stop());
     const { chunks, context } = recorder;
     const sampleRate = context.sampleRate;
     await context.close(); recorderRef.current = null;

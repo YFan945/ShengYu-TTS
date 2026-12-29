@@ -1,5 +1,5 @@
 import { localApi, readApiJson } from "@/lib/request-security";
-import { inArray } from "drizzle-orm";
+import { and, inArray, isNull } from "drizzle-orm";
 import { NextResponse } from "next/server";
 import { zip } from "fflate";
 import { z } from "zod";
@@ -22,7 +22,12 @@ export const POST = localApi(async function POST(request: Request) {
   }
 
   const ids = [...new Set(parsed.data.ids)].slice(0, 100);
-  const rows = await db.select().from(generations).where(inArray(generations.id, ids));
+  const fetchedRows = await db
+    .select()
+    .from(generations)
+    .where(and(inArray(generations.id, ids), isNull(generations.deletedAt)));
+  const orderMap = new Map(ids.map((id, idx) => [id, idx]));
+  const rows = [...fetchedRows].sort((a, b) => (orderMap.get(a.id) ?? 0) - (orderMap.get(b.id) ?? 0));
   const entries: Record<string, Uint8Array> = {};
   const usedNames = new Set<string>();
   let index = 0;

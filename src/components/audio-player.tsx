@@ -94,6 +94,21 @@ export function AudioPlayer({ src, compact = false, label }: { src: string; comp
   }, [src]);
 
   useEffect(() => {
+    const applySpeed = (raw?: string) => {
+      const num = Number(raw);
+      const idx = SPEEDS.findIndex((s) => s === num);
+      if (idx >= 0) setSpeedIndex(idx);
+    };
+    fetch("/api/settings", { cache: "no-store" })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((body) => applySpeed(body?.settings?.defaultPlaybackSpeed))
+      .catch(() => undefined);
+    const onSettings = (event: Event) => applySpeed((event as CustomEvent).detail?.defaultPlaybackSpeed);
+    window.addEventListener("shengyu:settings", onSettings);
+    return () => window.removeEventListener("shengyu:settings", onSettings);
+  }, []);
+
+  useEffect(() => {
     if (audioRef.current) audioRef.current.playbackRate = speed;
   }, [speed, src]);
 

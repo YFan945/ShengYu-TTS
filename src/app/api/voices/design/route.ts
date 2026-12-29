@@ -15,6 +15,14 @@ const schema = z.object({
   tags: z.array(z.string().trim().min(1).max(20)).max(8).optional(),
 });
 
+function normalizeGender(raw?: string): "female" | "male" | "neutral" {
+  const text = (raw || "").trim().toLowerCase();
+  if (!text) return "neutral";
+  if (/^(female|f|woman|girl)$/.test(text) || /女|娘|姐|妹|妈|母|阿姨|少女|萝莉|御姐/.test(text)) return "female";
+  if (/^(male|m|man|boy)$/.test(text) || /男|哥|弟|爸|父|叔|少年|青年|正太|大叔|学长/.test(text)) return "male";
+  return "neutral";
+}
+
 export const POST = localApi(async function POST(request: Request) {
   const parsed = schema.safeParse(await readApiJson(request));
   if (!parsed.success) return NextResponse.json({ error: "音色设计配方不完整" }, { status: 400 });
@@ -35,7 +43,7 @@ export const POST = localApi(async function POST(request: Request) {
   const asset = {
     id: crypto.randomUUID(), kind: "design", name: parsed.data.name,
     description, recipeJson: JSON.stringify(parsed.data.recipe),
-    authorized: false, favorite: false, origin: "user", language: "zh", gender: parsed.data.recipe.gender || "neutral",
+    authorized: false, favorite: false, origin: "user", language: "zh", gender: normalizeGender(parsed.data.recipe.gender),
     tagsJson: JSON.stringify(customTags.length ? customTags : fallbackTags), previewText: "你好，这里是声屿。愿这段声音，为你的故事带来恰到好处的温度。",
     protected: false, createdAt: Date.now(), updatedAt: Date.now(),
   };

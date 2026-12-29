@@ -35,6 +35,8 @@ export function HistoryClient() {
   const [purgeTarget, setPurgeTarget] = useState<string[] | null>(null);
   const [exporting, setExporting] = useState(false);
   const dateInputRef = useRef<HTMLInputElement>(null);
+  const loadSeqRef = useRef(0);
+  const loadAbortRef = useRef<AbortController | null>(null);
 
   function formatDateZh(iso: string) {
     const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(iso);
@@ -64,6 +66,10 @@ export function HistoryClient() {
   }, [query]);
 
   const load = useCallback(async (offset = 0) => {
+    const seq = ++loadSeqRef.current;
+    loadAbortRef.current?.abort();
+    const controller = new AbortController();
+    loadAbortRef.current = controller;
     if (offset === 0) setLoading(true);
     const p = new URLSearchParams();
     if (projectId) p.set("projectId", projectId);
@@ -80,17 +86,26 @@ export function HistoryClient() {
     p.set("limit", String(PAGE_SIZE));
     p.set("offset", String(offset));
     try {
-      const r = await fetch(`/api/generations?${p}`, { cache: "no-store" });
+      const r = await fetch(`/api/generations?${p}`, { cache: "no-store", signal: controller.signal });
+      if (seq !== loadSeqRef.current) return;
       if (!r.ok) { setMessage("生成历史加载失败，请稍后重试。"); return; }
       const body = await r.json() as { items: GenerationDto[]; total: number };
+      if (seq !== loadSeqRef.current) return;
       setTotal(body.total);
       setItems((current) => offset === 0 ? body.items : [...current, ...body.items]);
       if (offset === 0) setSelected([]);
-    } catch { setMessage("生成历史加载失败，请稍后重试。"); }
-    finally { if (offset === 0) setLoading(false); }
+    } catch (error) {
+      if (error instanceof DOMException && error.name === "AbortError") return;
+      if (seq === loadSeqRef.current) setMessage("生成历史加载失败，请稍后重试。");
+    } finally {
+      if (offset === 0 && seq === loadSeqRef.current) setLoading(false);
+    }
   }, [date, mode, projectId, status, debouncedQuery, source, trash]);
 
-  useEffect(() => { void load(0); }, [load]);
+  useEffect(() => {
+    void load(0);
+    return () => { loadAbortRef.current?.abort(); };
+  }, [load]);
 
   function playInDock(item: GenerationDto) {
     if (!item.audioUrl) return;

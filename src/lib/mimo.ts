@@ -18,7 +18,7 @@ export function getMimoBase(): string {
   try {
     return normalizeMimoBase(process.env.MIMO_API_BASE || DEFAULT_MIMO_BASE, process.env.NODE_ENV === "test");
   } catch {
-    throw new MimoApiError("MiMo Base URL 无效，请在设置中填写 HTTPS 地址。", 400);
+    throw new MimoApiError("语音服务 Base URL 无效，请在设置中填写 HTTPS 地址。", 400);
   }
 }
 
@@ -54,21 +54,37 @@ export function buildMimoPayload(request: GenerationRequest, cloneVoice?: string
 
 function friendlyError(status: number): string {
   const messages: Record<number, string> = {
-    400: "请求参数不符合 MiMo 接口要求，请检查文本、音色和音频格式。",
-    401: "MiMo API Key 无效或与当前 Base URL 不匹配。",
-    402: "MiMo 账户余额或套餐额度不足。",
+    400: "请求参数不符合语音服务接口要求，请检查文本、音色和音频格式。",
+    401: "语音服务 API Key 无效或与当前 Base URL 不匹配。",
+    402: "语音服务账户余额或套餐额度不足。",
     403: "当前地区或 API Key 无权访问该模型。",
     421: "内容被安全策略拦截，请调整文本或音频样本。",
     429: "请求过于频繁或额度已用尽，请稍后重试。",
-    500: "MiMo 服务暂时异常，平台已尝试重试。",
-    503: "MiMo 当前负载较高，请稍后重试。",
+    500: "语音服务暂时异常，平台已尝试重试。",
+    503: "语音服务当前负载较高，请稍后重试。",
   };
-  return messages[status] || "MiMo 请求失败（" + status + "）。";
+  return messages[status] || "语音服务请求失败（" + status + "）。";
+}
+
+function abortableDelay(ms: number, signal?: AbortSignal): Promise<void> {
+  if (!signal) return new Promise((resolve) => setTimeout(resolve, ms));
+  if (signal.aborted) return Promise.reject(signal.reason ?? new DOMException("Aborted", "AbortError"));
+  return new Promise((resolve, reject) => {
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(signal.reason ?? new DOMException("Aborted", "AbortError"));
+    };
+    const timer = setTimeout(() => {
+      signal.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+    signal.addEventListener("abort", onAbort, { once: true });
+  });
 }
 
 async function mimoFetch(path: string, init: RequestInit, externalSignal?: AbortSignal): Promise<Response> {
   const apiKey = process.env.MIMO_API_KEY;
-  if (!apiKey) throw new MimoApiError("尚未配置 MIMO_API_KEY，请先在 .env.local 中设置。", 401);
+  if (!apiKey) throw new MimoApiError("尚未配置语音服务 API Key，请先在设置中填写。", 401);
 
   const base = getMimoBase();
   let lastError: MimoApiError | undefined;
@@ -86,27 +102,27 @@ async function mimoFetch(path: string, init: RequestInit, externalSignal?: Abort
       });
     } catch {
       externalSignal?.throwIfAborted();
-      throw new MimoApiError(timeout.aborted ? "MiMo 请求超时。" : "无法连接 MiMo 服务。", 503);
+      throw new MimoApiError(timeout.aborted ? "语音服务请求超时。" : "无法连接语音服务。", 503);
     }
     if (response.ok) return response;
     void response.body?.cancel().catch(() => undefined);
     if (response.status >= 300 && response.status < 400) {
-      throw new MimoApiError("MiMo 地址返回了重定向，请检查 Base URL。", 502);
+      throw new MimoApiError("语音服务地址返回了重定向，请检查 Base URL。", 502);
     }
     lastError = new MimoApiError(friendlyError(response.status), response.status);
     if (!RETRYABLE.has(response.status) || attempt === 2) throw lastError;
     const delay = 450 * 2 ** attempt + Math.floor(Math.random() * 220);
-    await new Promise((resolve) => setTimeout(resolve, delay));
+    await abortableDelay(delay, externalSignal);
   }
-  throw lastError || new MimoApiError("无法连接 MiMo 服务。", 503);
+  throw lastError || new MimoApiError("无法连接语音服务。", 503);
 }
 
 async function* readLimitedBody(response: Response, maximum: number): AsyncGenerator<Uint8Array> {
   if (Number(response.headers.get("content-length")) > maximum) {
     void response.body?.cancel().catch(() => undefined);
-    throw new MimoApiError("MiMo 响应超过大小限制。", 502);
+    throw new MimoApiError("语音服务响应超过大小限制。", 502);
   }
-  if (!response.body) throw new MimoApiError("MiMo 响应没有内容。", 502);
+  if (!response.body) throw new MimoApiError("语音服务响应没有内容。", 502);
   const reader = response.body.getReader();
   let total = 0;
   let complete = false;
@@ -115,7 +131,7 @@ async function* readLimitedBody(response: Response, maximum: number): AsyncGener
       const { done, value } = await reader.read();
       if (done) { complete = true; return; }
       total += value.byteLength;
-      if (total > maximum) throw new MimoApiError("MiMo 响应超过大小限制。", 502);
+      if (total > maximum) throw new MimoApiError("语音服务响应超过大小限制。", 502);
       yield value;
     }
   } finally {
@@ -128,7 +144,7 @@ async function readMimoJson(response: Response, maximum = MAX_RESPONSE_BYTES): P
   const parts: Uint8Array[] = [];
   for await (const part of readLimitedBody(response, maximum)) parts.push(part);
   try { return JSON.parse(Buffer.concat(parts).toString("utf8")); }
-  catch { throw new MimoApiError("MiMo 返回了无效的 JSON 响应。", 502); }
+  catch { throw new MimoApiError("语音服务返回了无效的 JSON 响应。", 502); }
 }
 
 export async function generateSpeech(request: GenerationRequest, cloneVoice?: string, signal?: AbortSignal) {
@@ -141,7 +157,7 @@ export async function generateSpeech(request: GenerationRequest, cloneVoice?: st
     usage?: Record<string, unknown>;
   };
   const data = body.choices?.[0]?.message?.audio?.data;
-  if (!data) throw new MimoApiError("MiMo 返回成功，但响应中没有音频数据。", 502);
+  if (!data) throw new MimoApiError("语音服务返回成功，但响应中没有音频数据。", 502);
   return { bytes: Buffer.from(data, "base64"), usage: body.usage || null };
 }
 
@@ -180,7 +196,7 @@ export async function* readAudioStream(response: Response): AsyncGenerator<strin
     const lines = buffer.split(/\r?\n/);
     buffer = lines.pop() || "";
     for (const line of lines) { const data = parseLine(line); if (data) yield data; }
-    if (buffer.length > 2 * 1024 * 1024) throw new MimoApiError("MiMo 流式消息超过大小限制。", 502);
+    if (buffer.length > 2 * 1024 * 1024) throw new MimoApiError("语音服务流式消息超过大小限制。", 502);
   }
   buffer += decoder.decode();
   // 流结束时残留 buffer 里可能还有最后一行没有换行符的 data。
@@ -189,7 +205,7 @@ export async function* readAudioStream(response: Response): AsyncGenerator<strin
 
 export async function checkMimoHealth() {
   const configured = Boolean(process.env.MIMO_API_KEY);
-  if (!configured) return { configured: false, reachable: false, models: [], message: "未配置 MIMO_API_KEY" };
+  if (!configured) return { configured: false, reachable: false, models: [], message: "未配置语音服务 API Key" };
   try {
     const response = await mimoFetch("/models", { method: "GET" }, AbortSignal.timeout(8000));
     const body = await readMimoJson(response, MAX_MODEL_RESPONSE_BYTES) as { data?: Array<{ id: string }> };
@@ -198,7 +214,7 @@ export async function checkMimoHealth() {
       configured: true,
       reachable: true,
       models: (body.data || []).map((item) => item.id).filter((id) => wanted.has(id)),
-      message: "MiMo API 可用",
+      message: "语音服务 API 可用",
     };
   } catch (error) {
     return { configured: true, reachable: false, models: [], message: error instanceof Error ? error.message : "连接失败" };

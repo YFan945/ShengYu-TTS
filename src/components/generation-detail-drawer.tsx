@@ -10,6 +10,14 @@ function modeLabel(item: GenerationDto) {
   return item.mode === "preset" ? "官方预置" : item.mode === "design" ? "设计音色" : "克隆音色";
 }
 
+function modelLabel(model: string) {
+  if (model.includes("merge")) return "多段混音合成";
+  if (model.includes("voicedesign")) return "文本音色设计";
+  if (model.includes("voiceclone")) return "授权声音克隆";
+  if (model.includes("tts")) return "标准语音合成";
+  return "语音合成引擎";
+}
+
 function originLabel(origin?: string, fallback?: string) {
   if (origin === "official") return "官方预置";
   if (origin === "builtin") return "内置设计";
@@ -162,9 +170,9 @@ export function GenerationDetailDrawer({
             </dd>
           </div>
           <div>
-            <dt>模型与格式</dt>
+            <dt>合成方式与格式</dt>
             <dd>
-              {detail.model} · {detail.format.toUpperCase()}
+              {modelLabel(detail.model)} · {detail.format.toUpperCase()}
             </dd>
           </div>
           <div className="wide">

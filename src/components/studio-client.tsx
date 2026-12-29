@@ -494,7 +494,13 @@ export function StudioClient() {
     () => voices.filter((v) =>
       (!query || `${v.name}${v.description}${v.tags.join("")}`.toLowerCase().includes(query.toLowerCase())) &&
       (!origin || (origin === "recent" ? recentIds.includes(v.id) : v.origin === origin)) &&
-      (!gender || v.gender === gender) &&
+      (!gender || (() => {
+        const g = (v.gender || "").trim().toLowerCase();
+        if (g === gender) return true;
+        if (gender === "female") return /女|少女|阿姨|母|姐|妹/.test(g);
+        if (gender === "male") return /男|少年|大叔|父|哥|弟|学长/.test(g);
+        return !/^(female|male)$/.test(g) && !/女|男/.test(g);
+      })()) &&
       (!language || v.language === language),
     ),
     [voices, query, origin, gender, language, recentIds],

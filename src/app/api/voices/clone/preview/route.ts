@@ -1,7 +1,7 @@
 import { localApi } from "@/lib/request-security";
 import { NextResponse } from "next/server";
 import { generateSpeech, MimoApiError } from "@/lib/mimo";
-import { generationQueue } from "@/lib/queue";
+import { generationQueue, QueueCancelledError, QueueTimeoutError } from "@/lib/queue";
 import { toAudioDataUrl, validateCloneSample } from "@/lib/audio-validation";
 
 export const runtime = "nodejs";
@@ -30,6 +30,7 @@ export const POST = localApi(async function POST(request: Request) {
       return new NextResponse(new Uint8Array(result.bytes), { headers: { "Content-Type": "audio/wav", "Cache-Control": "no-store" } });
     } finally { release(); }
   } catch (error) {
-    return NextResponse.json({ error: error instanceof Error ? error.message : "试听生成失败" }, { status: error instanceof MimoApiError ? error.status : 500 });
+    const status = error instanceof MimoApiError ? error.status : error instanceof QueueTimeoutError ? 503 : error instanceof QueueCancelledError ? 409 : 500;
+    return NextResponse.json({ error: error instanceof Error ? error.message : "试听生成失败" }, { status });
   }
 });

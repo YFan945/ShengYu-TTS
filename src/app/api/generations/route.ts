@@ -5,6 +5,7 @@ import { createGeneration, getGeneration, listGenerations, toGenerationDto, upda
 import { generateSpeech, MimoApiError, modelForMode } from "@/lib/mimo";
 import { generationQueue, QueueTimeoutError, QueueCancelledError } from "@/lib/queue";
 import { pcm16ToWav, saveGeneratedAudio, wavDurationMs } from "@/lib/storage";
+import { mp3DurationMs } from "@/lib/mp3-decode";
 import { resolveCloneVoice } from "@/lib/clone-voice";
 import { getVoice, resolveSynthesisRequest, voiceSnapshot } from "@/lib/voice-store";
 import { purgeExpired } from "@/lib/workspace";
@@ -50,7 +51,8 @@ export const POST = localApi(async function POST(request: Request) {
     const result = await generateSpeech(input, cloneVoice, request.signal);
     const storedBytes = input.format === "pcm16" ? pcm16ToWav(result.bytes) : result.bytes;
     const audioPath = await saveGeneratedAudio(id, storedBytes, input.format);
-    await updateGeneration(id, { status: "completed", audioPath, durationMs: input.format === "mp3" ? null : wavDurationMs(storedBytes), usageJson: JSON.stringify(result.usage), elapsedMs: Date.now() - startedAt });
+    const durationMs = input.format === "mp3" ? await mp3DurationMs(storedBytes) : wavDurationMs(storedBytes);
+    await updateGeneration(id, { status: "completed", audioPath, durationMs, usageJson: JSON.stringify(result.usage), elapsedMs: Date.now() - startedAt });
     const row = await getGeneration(id);
     return NextResponse.json(row ? toGenerationDto(row) : { id, status: "completed", audioUrl: `/api/generations/${id}/audio` }, { status: 201 });
   } catch (error) {

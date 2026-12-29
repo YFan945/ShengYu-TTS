@@ -3311,7 +3311,7 @@ select option { color: var(--ink); background: var(--surface); }
   top: 18px;
   bottom: auto;
   right: 18px;
-  width: min(340px, calc(100vw - 36px));
+  width: min(340px, calc(100vw / var(--ui-zoom) - 36px));
   display: flex;
   align-items: flex-start;
   gap: 10px;
