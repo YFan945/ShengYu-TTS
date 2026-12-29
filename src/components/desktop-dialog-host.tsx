@@ -114,7 +114,7 @@ export function DesktopDialogHost() {
           </label>
         )}
 
-        <div className="shengyu-dialog-actions">
+        <div className={request.buttons.length >= 4 ? "shengyu-dialog-actions grid-2x2" : "shengyu-dialog-actions"}>
           {request.buttons.map((label, idx) => {
             const cls = idx === request.defaultId
               ? "button primary compact-btn"
@@ -126,7 +126,6 @@ export function DesktopDialogHost() {
                 key={`${idx}-${label}`}
                 type="button"
                 className={cls}
-                autoFocus={idx === request.defaultId}
                 onClick={() => respond(idx, request, checked)}
               >
                 {label}

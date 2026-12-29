@@ -34,4 +34,5 @@ dist-web*.zip
 *.log
 legacy-user-data-backup-*/
 shengyu-ppt.html
+design-prototype/
 data/previews/*

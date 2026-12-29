@@ -2363,9 +2363,15 @@ public class MainActivity extends Activity {
     private android.graphics.drawable.StateListDrawable secondarySurface(int primary,int soft){android.graphics.drawable.StateListDrawable states=new android.graphics.drawable.StateListDrawable();states.addState(new int[]{android.R.attr.state_pressed},roundedSurface(soft,mixWithWhite(primary,.38f),11));states.addState(new int[]{},roundedSurface(getColor(R.color.surface),mixWithWhite(primary,.58f),11));return states;}
     private void styleModeTabs(int primary,int soft){
         int selected=modeGroup.getCheckedRadioButtonId();
+        boolean dark=isDarkMode();
+        int irisAccent=android.graphics.Color.parseColor(dark?"#8B7CF6":"#6C5CE7");
+        int sageAccent=android.graphics.Color.parseColor(dark?"#4ADE80":"#2D7A5B");
+        int ochreAccent=android.graphics.Color.parseColor(dark?"#FBBF24":"#B86E22");
+        int tab2Accent="forest".equals(pendingTheme)?irisAccent:sageAccent;
+        int tab3Accent="amber".equals(pendingTheme)?irisAccent:ochreAccent;
         int[] ids={R.id.mode_preset,R.id.mode_design,R.id.mode_clone};
-        int[] accents={primary, getColor(R.color.sky), getColor(R.color.mint_dark)};
-        int[] softs={soft, getColor(R.color.sky_soft), getColor(R.color.success_soft)};
+        int[] accents={primary, tab2Accent, tab3Accent};
+        int[] softs={soft, themeSoftColor(tab2Accent), themeSoftColor(tab3Accent)};
         for(int idx=0;idx<ids.length;idx++){
             int id=ids[idx];
             android.widget.RadioButton tab=findViewById(id);

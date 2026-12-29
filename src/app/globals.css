@@ -20,13 +20,53 @@
   --sky-soft: #eff6ff;
   --ochre: #c26d18;
   --ochre-soft: #fff7ed;
+  --tab-2: var(--sage);
+  --tab-2-soft: var(--sage-soft);
+  --tab-3: var(--ochre);
+  --tab-3-soft: var(--ochre-soft);
   --success: #16a34a;
   --success-soft: #ecfdf3;
   --warning: #d97706;
   --warning-soft: #fffbeb;
   --danger: #dc2626;
   --danger-soft: #fef2f2;
-  --glass: rgba(255, 255, 255, 0.86);
+  --glass: rgba(255, 255, 255, 0.9);
+  --ambient-bg: linear-gradient(
+    145deg,
+    #ffffff 0%,
+    color-mix(in srgb, var(--coral) 6%, #ffffff) 48%,
+    color-mix(in srgb, var(--coral) 16%, #ffffff) 100%
+  );
+  --sidebar-gradient: linear-gradient(
+    180deg,
+    #ffffff 0%,
+    color-mix(in srgb, var(--coral) 7%, #ffffff) 58%,
+    color-mix(in srgb, var(--coral) 14%, #ffffff) 100%
+  );
+  --header-gradient: linear-gradient(
+    115deg,
+    #ffffff 0%,
+    color-mix(in srgb, var(--coral) 5%, #ffffff) 55%,
+    color-mix(in srgb, var(--coral) 13%, #ffffff) 100%
+  );
+  --card-gradient: linear-gradient(
+    155deg,
+    #ffffff 0%,
+    color-mix(in srgb, var(--coral) 4%, #ffffff) 62%,
+    color-mix(in srgb, var(--coral) 9%, #ffffff) 100%
+  );
+  --panel-gradient: linear-gradient(
+    180deg,
+    #ffffff 0%,
+    color-mix(in srgb, var(--coral) 4%, #ffffff) 55%,
+    color-mix(in srgb, var(--coral) 10%, #ffffff) 100%
+  );
+  --dialog-gradient: linear-gradient(
+    145deg,
+    #ffffff 0%,
+    color-mix(in srgb, var(--coral) 7%, #ffffff) 54%,
+    color-mix(in srgb, var(--coral) 17%, #ffffff) 100%
+  );
   --radius-surface: 16px;
   --radius-control: 10px;
   --shadow-sm: 0 1px 2px rgba(16, 24, 40, 0.04);
@@ -46,12 +86,16 @@ html[data-theme="forest"] {
   --coral-hover: #115e59;
   --coral-soft: #f0fdfa;
   --accent-border: rgba(15, 118, 110, 0.28);
+  --tab-2: #6c5ce7;
+  --tab-2-soft: #f0eeff;
 }
 html[data-theme="amber"] {
   --coral: #c26d18;
   --coral-hover: #9a5410;
   --coral-soft: #fff7ed;
   --accent-border: rgba(194, 109, 24, 0.3);
+  --tab-3: #6c5ce7;
+  --tab-3-soft: #f0eeff;
 }
 
 html[data-font-size="small"] body { zoom: 0.94; }
@@ -87,7 +131,43 @@ html[data-appearance="dark"] {
   --warning-soft: rgba(251, 191, 36, 0.12);
   --danger: #f87171;
   --danger-soft: rgba(248, 113, 113, 0.12);
-  --glass: rgba(22, 25, 34, 0.88);
+  --glass: rgba(22, 25, 34, 0.92);
+  --ambient-bg: linear-gradient(
+    145deg,
+    #0e1118 0%,
+    color-mix(in srgb, var(--coral) 10%, #0e1118) 54%,
+    color-mix(in srgb, var(--coral) 20%, #0e1118) 100%
+  );
+  --sidebar-gradient: linear-gradient(
+    180deg,
+    #11141d 0%,
+    color-mix(in srgb, var(--coral) 8%, #11141d) 58%,
+    color-mix(in srgb, var(--coral) 16%, #11141d) 100%
+  );
+  --header-gradient: linear-gradient(
+    115deg,
+    #141822 0%,
+    color-mix(in srgb, var(--coral) 8%, #141822) 55%,
+    color-mix(in srgb, var(--coral) 16%, #141822) 100%
+  );
+  --card-gradient: linear-gradient(
+    155deg,
+    #161a24 0%,
+    color-mix(in srgb, var(--coral) 6%, #161a24) 60%,
+    color-mix(in srgb, var(--coral) 12%, #161a24) 100%
+  );
+  --panel-gradient: linear-gradient(
+    180deg,
+    #141822 0%,
+    color-mix(in srgb, var(--coral) 6%, #141822) 55%,
+    color-mix(in srgb, var(--coral) 13%, #141822) 100%
+  );
+  --dialog-gradient: linear-gradient(
+    145deg,
+    #151924 0%,
+    color-mix(in srgb, var(--coral) 10%, #151924) 52%,
+    color-mix(in srgb, var(--coral) 22%, #151924) 100%
+  );
   --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.25);
   --shadow-soft: 0 10px 28px rgba(0, 0, 0, 0.38);
   --shadow-float: 0 24px 56px rgba(0, 0, 0, 0.56);
@@ -103,12 +183,16 @@ html[data-theme="forest"][data-appearance="dark"] {
   --coral-hover: #5eead4;
   --coral-soft: rgba(45, 212, 191, 0.15);
   --accent-border: rgba(45, 212, 191, 0.35);
+  --tab-2: #8b7cf6;
+  --tab-2-soft: rgba(139, 124, 246, 0.16);
 }
 html[data-theme="amber"][data-appearance="dark"] {
   --coral: #f59e0b;
   --coral-hover: #fbbf24;
   --coral-soft: rgba(245, 158, 11, 0.16);
   --accent-border: rgba(245, 158, 11, 0.36);
+  --tab-3: #8b7cf6;
+  --tab-3-soft: rgba(139, 124, 246, 0.16);
 }
 
 html[data-appearance="dark"] audio,
@@ -129,7 +213,8 @@ body {
   margin: 0;
   overflow: hidden;
   color: var(--ink);
-  background: var(--canvas);
+  background: var(--ambient-bg);
+  background-attachment: fixed;
   font-family: "Noto Sans SC Variable", "PingFang SC", "Microsoft YaHei UI", sans-serif;
   font-size: 14px;
   line-height: 1.55;
@@ -334,28 +419,37 @@ html[data-sidebar-collapsed="1"] .app-shell {
   width: 34px;
   height: 34px;
   padding: 0;
-  border: 0;
+  border: 1px solid var(--line);
   border-radius: 50%;
-  background: var(--surface-muted);
+  background: transparent;
   color: var(--muted);
   display: grid;
   place-items: center;
   cursor: pointer;
   flex-shrink: 0;
-  transition: background 0.15s, color 0.15s, transform 0.14s;
+  box-shadow: 0 2px 6px rgba(15, 23, 42, 0.06);
+  transition: border-color 0.16s, box-shadow 0.16s, transform 0.14s;
+}
+.sidebar-update-img {
+  width: 100%;
+  height: 100%;
+  border-radius: 50%;
+  object-fit: cover;
+  display: block;
+  pointer-events: none;
 }
 .sidebar-update-ring:hover,
 .sidebar-update-ring.open {
-  background: var(--surface-hover);
-  color: var(--ink);
+  border-color: var(--coral);
+  box-shadow: 0 0 0 3px var(--coral-soft), 0 4px 12px rgba(15, 23, 42, 0.1);
+  transform: translateY(-1px);
 }
 .sidebar-update-ring.ready {
-  background: var(--coral-soft);
-  color: var(--coral);
+  border-color: var(--coral);
+  box-shadow: 0 0 0 2px var(--coral-soft);
 }
-.sidebar-update-ring.busy .ring-arcs {
-  transform-origin: 16px 16px;
-  animation: spin 1.3s linear infinite;
+.sidebar-update-ring.busy .sidebar-update-img {
+  animation: spin 1.6s linear infinite;
 }
 .sidebar-update-ring .update-dot {
   position: absolute;
@@ -921,14 +1015,14 @@ select option { color: var(--ink); background: var(--surface); }
 .workflow-tabs button:hover { color: var(--ink); background: color-mix(in srgb, var(--surface-muted) 75%, transparent); }
 .workflow-tabs button.active { color: var(--ink); }
 .workflow-tabs button:first-child.active { background: linear-gradient(180deg, transparent, color-mix(in srgb, var(--coral-soft) 84%, transparent)); }
-.workflow-tabs button:nth-child(2).active { background: linear-gradient(180deg, transparent, color-mix(in srgb, var(--sage-soft) 82%, transparent)); }
-.workflow-tabs button:nth-child(3).active { background: linear-gradient(180deg, transparent, color-mix(in srgb, var(--ochre-soft) 85%, transparent)); }
+.workflow-tabs button:nth-child(2).active { background: linear-gradient(180deg, transparent, color-mix(in srgb, var(--tab-2-soft) 82%, transparent)); }
+.workflow-tabs button:nth-child(3).active { background: linear-gradient(180deg, transparent, color-mix(in srgb, var(--tab-3-soft) 85%, transparent)); }
 .workflow-tabs button.active::after { background: var(--coral); }
 .workflow-tabs button.active svg { color: var(--coral); }
-.workflow-tabs button:nth-child(2).active::after { background: var(--sage); }
-.workflow-tabs button:nth-child(2).active svg { color: var(--sage); }
-.workflow-tabs button:nth-child(3).active::after { background: var(--ochre); }
-.workflow-tabs button:nth-child(3).active svg { color: var(--ochre); }
+.workflow-tabs button:nth-child(2).active::after { background: var(--tab-2); }
+.workflow-tabs button:nth-child(2).active svg { color: var(--tab-2); }
+.workflow-tabs button:nth-child(3).active::after { background: var(--tab-3); }
+.workflow-tabs button:nth-child(3).active svg { color: var(--tab-3); }
 .workflow-tabs button span, .workflow-tabs strong, .workflow-tabs small { min-width: 0; display: block; }
 .workflow-tabs strong { font-size: 15px; font-weight: 720; }
 .workflow-tabs small { margin-top: 2px; overflow: hidden; color: var(--faint); font-size: 12.5px; text-overflow: ellipsis; white-space: nowrap; }
@@ -2902,8 +2996,8 @@ select option { color: var(--ink); background: var(--surface); }
 
 .shengyu-dialog-backdrop { z-index: 120; }
 .shengyu-dialog {
-  width: min(440px, calc(100vw - 32px));
-  padding: 20px 22px 18px;
+  width: min(468px, calc(100vw - 32px));
+  padding: 22px 24px 20px;
   border: 1px solid var(--line-strong);
   border-radius: 18px;
   background: var(--surface);
@@ -2986,10 +3080,23 @@ select option { color: var(--ink); background: var(--surface); }
 }
 .shengyu-dialog-actions {
   display: flex;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   justify-content: flex-end;
   gap: 8px;
-  padding-top: 4px;
+  padding-top: 6px;
+}
+.shengyu-dialog-actions .button {
+  min-width: 84px;
+  justify-content: center;
+}
+.shengyu-dialog-actions.grid-2x2 {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 9px;
+}
+.shengyu-dialog-actions.grid-2x2 .button {
+  width: 100%;
+  height: 38px;
 }
 @keyframes shengyu-dialog-in {
   from { opacity: 0; transform: translateY(6px) scale(0.98); }
@@ -3386,6 +3493,54 @@ select option { color: var(--ink); background: var(--surface); }
   .history-meta { display: none; }
   .direction-quick-presets { display: none; }
   .settings-section-close-window { display: none !important; }
+}
+
+/* =========================================================================
+   Rich Multi-Tone Gradient Theme (Clean Opaque Surfaces + Gradient Dialogs)
+   ========================================================================= */
+.sidebar {
+  background: var(--sidebar-gradient);
+}
+
+.studio-hero-header,
+.page-topbar,
+.studio-topbar {
+  background: var(--header-gradient);
+}
+
+.studio-left-panel,
+.studio-right-panel {
+  background: var(--panel-gradient);
+}
+
+.studio-doc-card,
+.creation-form-card,
+.creation-preview-card,
+.settings-group-card,
+.voice-card,
+.history-shell,
+.workspace-card,
+.stat-card {
+  background: var(--card-gradient);
+  border-color: color-mix(in srgb, var(--coral) 12%, var(--line));
+}
+
+.global-audio-dock,
+.dock-ab-bar {
+  background: var(--header-gradient);
+}
+
+/* Dialogs, Modals, Drawers & Popovers: Solid Rich Gradient */
+.shengyu-dialog,
+.confirm-dialog,
+.modal-panel,
+.detail-drawer,
+.sidebar-update-popover {
+  background: var(--dialog-gradient);
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  border: 1px solid color-mix(in srgb, var(--coral) 24%, var(--line-strong));
+  box-shadow: var(--shadow-float);
 }
 
 @media (prefers-reduced-motion: reduce) {

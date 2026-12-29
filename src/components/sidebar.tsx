@@ -253,14 +253,16 @@ export function Sidebar() {
             aria-expanded={updatePopoverOpen}
             title={ringTitle}
           >
-            <svg viewBox="0 0 32 32" width="24" height="24" aria-hidden="true">
-              <circle cx="16" cy="16" r="10.5" fill="none" stroke="currentColor" strokeOpacity="0.18" strokeWidth="2.4" />
-              <g className="ring-arcs">
-                <path d="M16 5.5 A10.5 10.5 0 0 1 25.1 10.8" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" />
-                <path d="M25.6 20.2 A10.5 10.5 0 0 1 6.2 19.5" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" />
-              </g>
-              <rect x="13" y="13" width="6" height="6" rx="1.6" transform="rotate(45 16 16)" fill="currentColor" fillOpacity="0.34" />
-            </svg>
+            {/* eslint-disable-next-line @next/next/no-img-element */}
+            <img
+              src="/update-badge.png"
+              alt=""
+              width={34}
+              height={34}
+              draggable={false}
+              className="sidebar-update-img"
+              aria-hidden="true"
+            />
             {isReady && <i className="update-dot" aria-hidden="true" />}
           </button>
         </div>
