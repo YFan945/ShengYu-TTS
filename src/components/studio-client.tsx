@@ -162,7 +162,10 @@ export function StudioClient() {
   const [batchProgress, setBatchProgress] = useState("");
   const [segmentFailures, setSegmentFailures] = useState<Record<string, string>>({});
   const stopBatch = useRef(false);
+  const segmentAbort = useRef<AbortController | null>(null);
   const [mergingSegments, setMergingSegments] = useState(false);
+  const [totalResults, setTotalResults] = useState(0);
+  const [visibleVersionCount, setVisibleVersionCount] = useState(20);
 
   const [query, setQuery] = useState("");
   const [origin, setOrigin] = useState("");
@@ -279,13 +282,32 @@ export function StudioClient() {
   const loadHistory = useCallback(async (projectId?: string) => {
     const requestId = ++historyRequest.current;
     try {
-      const qs = projectId ? `?projectId=${encodeURIComponent(projectId)}&limit=12` : "?limit=12";
+      const qs = projectId ? `?projectId=${encodeURIComponent(projectId)}&limit=100` : "?limit=100";
       const r = await fetch(`/api/generations${qs}`, { cache: "no-store" });
       if (r.ok) {
-        const items = (await r.json()).items as GenerationDto[];
+        const body = await r.json() as { items: GenerationDto[]; total?: number };
+        const items = body.items || [];
+        const total = typeof body.total === "number" ? body.total : items.length;
         if (requestId === historyRequest.current) {
-          setResults(items.slice(0, 12));
+          setResults(items);
+          setTotalResults(total);
+          setVisibleVersionCount(20);
           setSelected([]);
+          // 若当前项目的有效历史已完整加载，自动清理已被删除/移入回收站的失效分段音频引用
+          if (projectId && total <= items.length) {
+            const validIds = new Set(items.filter((item) => item.status === "completed" && item.audioUrl).map((item) => item.id));
+            setSegments((current) => {
+              let changed = false;
+              const next = current.map((seg) => {
+                if (seg.generationId && !validIds.has(seg.generationId)) {
+                  changed = true;
+                  return { ...seg, generationId: null, audioUrl: null };
+                }
+                return seg;
+              });
+              return changed ? next : current;
+            });
+          }
           const firstReady = items.find((item) => item.status === "completed" && item.audioUrl);
           if (firstReady && !dock.track) {
             dock.loadTrack(toDockTrack(firstReady, 1));
@@ -620,11 +642,14 @@ export function StudioClient() {
     setGeneratingSegmentId(segment.id);
     setSegmentFailures((current) => ({ ...current, [segment.id]: "" }));
     setMessage("正在生成分段音频…");
+    const controller = new AbortController();
+    segmentAbort.current = controller;
     try {
       if (!voices.some((voice) => voice.id === segment.voiceAssetId)) throw new Error("请为本段选择可用的音色。");
       const response = await fetch("/api/generations", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
+        signal: controller.signal,
         body: JSON.stringify({
           projectId: project?.id,
           voiceAssetId: segment.voiceAssetId,
@@ -638,16 +663,22 @@ export function StudioClient() {
       const created = body as GenerationDto;
       setSegments((current) => current.map((item) => item.id === segment.id ? { ...item, generationId: created.id, audioUrl: created.audioUrl } : item));
       setResults((items) => [created, ...items]);
+      setTotalResults((n) => n + 1);
       if (created.audioUrl) dock.loadTrack(toDockTrack(created, 1));
       setMessage("分段音频已生成，可继续试听或拼接。");
       if (notifyOnSuccess && created.audioUrl) notifyAudioComplete("分段音频生成完成", "音频已保存，可试听或拼接。");
       return created;
     } catch (error) {
+      if (error instanceof DOMException && error.name === "AbortError") {
+        setMessage("已中止当前分段生成。");
+        return null;
+      }
       const msg = error instanceof Error ? error.message : "分段生成失败";
       setSegmentFailures((current) => ({ ...current, [segment.id]: msg }));
       setMessage(msg);
       return null;
     } finally {
+      if (segmentAbort.current === controller) segmentAbort.current = null;
       setGeneratingSegmentId(null);
     }
   }
@@ -845,6 +876,10 @@ export function StudioClient() {
   }
 
   const completed = useMemo(() => results.filter((r) => r.status === "completed" && r.audioUrl), [results]);
+  const generationFormatMap = useMemo(
+    () => Object.fromEntries(results.map((r) => [r.id, r.format])),
+    [results],
+  );
   const comparison = useMemo(
     () => selected.map((id) => completed.find((r) => r.id === id)).filter((item): item is GenerationDto => Boolean(item)),
     [selected, completed],
@@ -995,7 +1030,7 @@ export function StudioClient() {
   const rightVersionsPanel = (
     <div className="side-pane-inner">
       <div className="side-pane-head">
-        <strong>项目版本 <em>{results.length}</em></strong>
+        <strong>项目版本 <em>{Math.max(totalResults, results.length)}</em></strong>
         <button
           type="button"
           className="mini-btn accent"
@@ -1016,7 +1051,7 @@ export function StudioClient() {
             </div>
           ) : (
             <div className="inspector-version-list">
-              {results.slice(0, 10).map((result, index) => {
+              {results.slice(0, visibleVersionCount).map((result, index) => {
                 const isReady = result.status === "completed" && Boolean(result.audioUrl);
                 const isChecked = selected.includes(result.id);
                 const isDockPlaying = dock.track?.id === result.id && dock.playing;
@@ -1083,6 +1118,20 @@ export function StudioClient() {
                   </article>
                 );
               })}
+              {results.length > visibleVersionCount && (
+                <button
+                  type="button"
+                  className="button ghost compact-btn iv-load-more"
+                  onClick={() => setVisibleVersionCount((n) => n + 20)}
+                >
+                  展开更多（剩余 {results.length - visibleVersionCount} 条）
+                </button>
+              )}
+              {totalResults > results.length && (
+                <Link href="/history" className="button ghost compact-btn iv-load-more">
+                  前往生成历史查看全部 {totalResults} 条
+                </Link>
+              )}
             </div>
           )}
         </div>
@@ -1388,6 +1437,8 @@ export function StudioClient() {
                   defaultVoiceId={voiceId}
                   defaultDirection={direction}
                   sourceScript={text}
+                  format={format}
+                  generationFormats={generationFormatMap}
                   defaultPauseMs={defaultPauseMs}
                   onDefaultPauseChange={setDefaultPauseMs}
                   generatingId={generatingSegmentId}
@@ -1396,7 +1447,11 @@ export function StudioClient() {
                   onGenerateSegment={async (seg) => { await generateSingleSegment(seg); }}
                   onGenerateAll={() => generateAllPendingSegments()}
                   onRetryFailed={() => generateAllPendingSegments(true)}
-                  onStopBatch={() => { stopBatch.current = true; setBatchProgress("当前段结束后停止。"); }}
+                  onStopBatch={() => {
+                    stopBatch.current = true;
+                    segmentAbort.current?.abort();
+                    setBatchProgress("已中止批量生成。");
+                  }}
                   failures={segmentFailures}
                   batchProgress={batchProgress}
                   locked={busy || changingProject}

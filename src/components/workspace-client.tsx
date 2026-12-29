@@ -134,7 +134,7 @@ export function WorkspaceClient() {
                 <span>共 {size(stats ? stats.bytes.database + stats.bytes.audio + stats.bytes.voices + stats.bytes.previews : 0)}</span>
               </div>
               <div className="storage-bar" aria-hidden="true">
-                {cards.map((item) => (
+                {cards.filter((item) => item.bytes > 0).map((item) => (
                   <i key={item.label} style={{ width: `${Math.max(2, (item.bytes / totalBytes) * 100)}%`, background: item.color }} title={`${item.label} ${item.value}`} />
                 ))}
               </div>

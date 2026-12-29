@@ -32,6 +32,7 @@ export function LibraryClient() {
   const [items, setItems] = useState<VoiceAssetDto[]>([]);
   const [filter, setFilter] = useState("all");
   const [selectedTag, setSelectedTag] = useState("");
+  const [showAllTags, setShowAllTags] = useState(false);
   const [query, setQuery] = useState("");
   const [message, setMessage] = useState("");
   const [loading, setLoading] = useState(true);
@@ -136,7 +137,6 @@ export function LibraryClient() {
     }
     return [...counts.entries()]
       .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0], "zh-CN"))
-      .slice(0, 18)
       .map(([tag, count]) => ({ tag, count }));
   }, [items]);
 
@@ -183,7 +183,7 @@ export function LibraryClient() {
               >
                 全部标签
               </button>
-              {availableTags.map(({ tag, count }) => (
+              {(showAllTags ? availableTags : availableTags.slice(0, 14)).map(({ tag, count }) => (
                 <button
                   key={tag}
                   type="button"
@@ -194,6 +194,15 @@ export function LibraryClient() {
                   <span>{count}</span>
                 </button>
               ))}
+              {availableTags.length > 14 && (
+                <button
+                  type="button"
+                  className="library-tag-chip"
+                  onClick={() => setShowAllTags((v) => !v)}
+                >
+                  {showAllTags ? "收起标签" : `展开全部 (+${availableTags.length - 14})`}
+                </button>
+              )}
             </div>
           )}
 

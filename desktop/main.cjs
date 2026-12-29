@@ -1,7 +1,7 @@
 const { app, autoUpdater: electronAutoUpdater, BrowserWindow, Menu, Notification, Tray, dialog, ipcMain, nativeImage, nativeTheme, shell } = require("electron");
 const { spawn } = require("node:child_process");
 const { createServer } = require("node:net");
-const { existsSync, mkdirSync, readFileSync, writeFileSync, appendFileSync } = require("node:fs");
+const { existsSync, mkdirSync, readFileSync, writeFileSync, appendFileSync, renameSync, statSync } = require("node:fs");
 const path = require("node:path");
 const http = require("node:http");
 const MIMO_CONSOLE_URL = "https://mimo.mi.com/platform/console/api-keys";
@@ -125,9 +125,16 @@ async function showAppDialog(options) {
   });
 }
 
+const MAX_LOG_BYTES = 2 * 1024 * 1024;
+
 function log(message) {
   try {
     const file = path.join(app.getPath("userData"), "desktop-server.log");
+    try {
+      if (existsSync(file) && statSync(file).size > MAX_LOG_BYTES) {
+        renameSync(file, `${file}.1`);
+      }
+    } catch { /* 轮转失败不影响继续写日志 */ }
     appendFileSync(file, `[${new Date().toISOString()}] ${message}\n`, "utf8");
   } catch {
     // 日志失败不能阻止应用启动。
@@ -145,8 +152,10 @@ function readDesktopSettings() {
 
 function saveDesktopSettings(patch) {
   const file = path.join(app.getPath("userData"), "app-settings.json");
+  const temp = `${file}.${process.pid}.${Date.now()}.tmp`;
   const settings = { ...readDesktopSettings(), ...patch };
-  writeFileSync(file, `${JSON.stringify(settings, null, 2)}\n`, "utf8");
+  writeFileSync(temp, `${JSON.stringify(settings, null, 2)}\n`, "utf8");
+  renameSync(temp, file);
 }
 
 function showMainWindow() {
@@ -434,7 +443,7 @@ async function createWindow() {
   });
   ipcMain.on("check-updates", (event) => {
     if (!isTrustedRendererEvent(event)) return;
-    void updates?.check(false);
+    void updates?.check(true);
   });
   ipcMain.on("install-update", (event) => {
     if (!isTrustedRendererEvent(event)) return;

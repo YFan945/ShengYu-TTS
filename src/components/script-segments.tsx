@@ -43,23 +43,36 @@ export interface RoleSummary {
 }
 
 export function computeRoleSummaries(segments: ScriptSegment[]): RoleSummary[] {
-  const grouped = new Map<string, { voiceAssetId: string; directions: string[]; count: number }>();
+  const grouped = new Map<string, { voiceCounts: Map<string, number>; directions: string[]; count: number }>();
   for (const seg of segments) {
     const role = (seg.role || "旁白").trim() || "旁白";
-    const existing = grouped.get(role);
+    let existing = grouped.get(role);
     if (!existing) {
-      grouped.set(role, { voiceAssetId: seg.voiceAssetId, directions: [seg.direction], count: 1 });
-    } else {
-      existing.directions.push(seg.direction);
-      existing.count += 1;
+      existing = { voiceCounts: new Map(), directions: [], count: 0 };
+      grouped.set(role, existing);
     }
+    if (seg.voiceAssetId) {
+      existing.voiceCounts.set(seg.voiceAssetId, (existing.voiceCounts.get(seg.voiceAssetId) || 0) + 1);
+    }
+    existing.directions.push(seg.direction);
+    existing.count += 1;
   }
-  return Array.from(grouped.entries()).map(([role, data]) => ({
-    role,
-    voiceAssetId: data.voiceAssetId,
-    direction: inferRoleBaseDirection(data.directions),
-    count: data.count,
-  }));
+  return Array.from(grouped.entries()).map(([role, data]) => {
+    let primaryVoiceId = "";
+    let maxCount = 0;
+    for (const [vid, cnt] of data.voiceCounts.entries()) {
+      if (cnt > maxCount) {
+        maxCount = cnt;
+        primaryVoiceId = vid;
+      }
+    }
+    return {
+      role,
+      voiceAssetId: primaryVoiceId,
+      direction: inferRoleBaseDirection(data.directions),
+      count: data.count,
+    };
+  });
 }
 
 /**
@@ -185,6 +198,8 @@ export function ScriptSegmentsEditor({
   defaultVoiceId,
   defaultDirection,
   sourceScript,
+  format = "wav",
+  generationFormats,
   defaultPauseMs,
   onDefaultPauseChange,
   generatingId,
@@ -205,6 +220,8 @@ export function ScriptSegmentsEditor({
   defaultVoiceId: string;
   defaultDirection: string;
   sourceScript: string;
+  format?: "wav" | "mp3";
+  generationFormats?: Record<string, string>;
   defaultPauseMs: number;
   onDefaultPauseChange: (ms: number) => void;
   generatingId: string | null;
@@ -623,7 +640,7 @@ export function ScriptSegmentsEditor({
                               title: `#${index + 1} ${roleKey}`,
                               subtitle: voiceObj?.name || "分段音频",
                               src: seg.audioUrl!,
-                              format: "wav",
+                              format: (seg.generationId && generationFormats?.[seg.generationId]) || format,
                               downloadUrl: `${seg.audioUrl}?download=1`,
                             })
                           }
@@ -720,7 +737,7 @@ export function ScriptSegmentsEditor({
             {batchRunning ? "正在批量生成…" : `批量生成未完成 (${pendingCount})`}
           </button>
           {batchRunning && (
-            <button type="button" className="button ghost compact-btn" onClick={onStopBatch}>停止剩余</button>
+            <button type="button" className="button ghost compact-btn" onClick={onStopBatch}>立即停止</button>
           )}
           {failureCount > 0 && (
             <button type="button" className="button ghost compact-btn" disabled={busy} onClick={() => void onRetryFailed()}>

@@ -65,12 +65,37 @@ if (-not $Version) {
 
 $versionCode = $major * 10000 + $minor * 100 + $patch
 $tag = "v$Version"
+
+# 0. Pre-flight checks before mutating any file
+Step "执行发版前置检查 ($tag)"
+if (-not $SkipDesktop) {
+    $distLocked = Get-Process -Name 'ShengYuVoiceStudio' -ErrorAction SilentlyContinue | Where-Object {
+        $_.Path -and $_.Path.StartsWith((Join-Path $root 'dist-desktop'), [System.StringComparison]::OrdinalIgnoreCase)
+    }
+    if ($distLocked) {
+        throw '检测到 dist-desktop 中的预览版 ShengYuVoiceStudio.exe 正在运行，请先退出后再发布。'
+    }
+}
+if (-not $SkipPublish) {
+    $branch = (git rev-parse --abbrev-ref HEAD).Trim()
+    if ($branch -ne 'main') {
+        throw "当前分支为 $branch，请在 main 分支执行正式发布（或传 -SkipPublish 仅本地打包）。"
+    }
+    $prevPref = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    $existingTag = (git tag -l $tag 2>$null)
+    $ErrorActionPreference = $prevPref
+    if ($existingTag) {
+        throw "标签 $tag 已存在，请检查版本号或先处理旧标签。"
+    }
+    Invoke-Native 'GitHub CLI 未登录，请先运行 gh auth login' { gh auth status | Out-Null }
+}
+
 Step "版本升级：$currentVersion -> $Version (Android versionCode=$versionCode)"
 
-# 2. Update version across all project files
+# 2. Update version across all project files (strictly root version, never third-party deps)
 $escapedCurrent = [regex]::Escape($currentVersion)
 
-# package.json & desktop/package.json
 foreach ($rel in @('package.json', 'desktop\package.json')) {
     $file = Join-Path $root $rel
     $text = Read-Utf8 $file
@@ -78,49 +103,43 @@ foreach ($rel in @('package.json', 'desktop\package.json')) {
     Write-Utf8 $file $updated
 }
 
-# package-lock.json & desktop/package-lock.json
 foreach ($rel in @('package-lock.json', 'desktop\package-lock.json')) {
     $file = Join-Path $root $rel
     if (Test-Path -LiteralPath $file) {
         $text = Read-Utf8 $file
-        $updated = $text -replace ('"version": "' + $escapedCurrent + '"'), ('"version": "' + $Version + '"')
+        # 仅精确替换根对象与 packages[""] 两处的版本号，绝不误改第三方子依赖
+        $updated = [regex]::Replace($text, '("version"\s*:\s*")' + $escapedCurrent + '(")', "`${1}$Version`$2", 1)
+        $updated = [regex]::Replace($updated, '("packages"\s*:\s*\{\s*""\s*:\s*\{[\s\S]*?"version"\s*:\s*")' + $escapedCurrent + '(")', "`${1}$Version`$2", 1)
         Write-Utf8 $file $updated
     }
 }
 
-# mobile/android/app/build.gradle
 $gradleFile = Join-Path $root 'mobile\android\app\build.gradle'
 $gradleText = Read-Utf8 $gradleFile
 $gradleText = [regex]::Replace($gradleText, 'versionCode\s+\d+', "versionCode $versionCode")
 $gradleText = [regex]::Replace($gradleText, 'versionName\s+"[^"]+"', "versionName `"$Version`"")
 Write-Utf8 $gradleFile $gradleText
 
-# mobile/android/build-apk.ps1 (Windows PowerShell 5.1 需要 UTF-8 BOM 以正确解析中文)
 $apkScriptFile = Join-Path $root 'mobile\android\build-apk.ps1'
 $apkScriptText = Read-Utf8 $apkScriptFile
 $apkScriptText = [regex]::Replace($apkScriptText, 'ShengYu-Android-[0-9]+\.[0-9]+\.[0-9]+\.apk', "ShengYu-Android-$Version.apk")
 Write-Utf8 $apkScriptFile $apkScriptText $true
 
-# mobile/android/app/src/main/res/values/strings.xml
 $stringsFile = Join-Path $root 'mobile\android\app\src\main\res\values\strings.xml'
 $stringsText = Read-Utf8 $stringsFile
 $stringsText = [regex]::Replace($stringsText, '(<string name="settings_version_default">)版本 [^<]+(</string>)', "`${1}版本 $Version`$2")
 Write-Utf8 $stringsFile $stringsText
 
-# README.md
-$readmeFile = Join-Path $root 'README.md'
-$readmeText = Read-Utf8 $readmeFile
-$readmeText = [regex]::Replace($readmeText, 'dist-mobile/ShengYu-Android-[0-9]+\.[0-9]+\.[0-9]+\.apk', "dist-mobile/ShengYu-Android-$Version.apk")
-Write-Utf8 $readmeFile $readmeText
-
-# 3. Verify typecheck, lint, unit tests, Android parity
-Step '执行代码校验（typecheck / lint / test / android parity）'
+# 3. Verify typecheck, lint, unit tests, desktop updater tests, Android parity
+Step '执行代码校验（typecheck / lint / test / updates.test / android parity）'
 npm run typecheck
 if ($LASTEXITCODE -ne 0) { throw 'typecheck 失败' }
 npm run lint
 if ($LASTEXITCODE -ne 0) { throw 'lint 失败' }
 npm test
 if ($LASTEXITCODE -ne 0) { throw '单元测试失败' }
+node --test desktop/updates.test.cjs
+if ($LASTEXITCODE -ne 0) { throw '桌面更新单元测试失败' }
 if (-not $SkipAndroid) {
     npm run mobile:android:parity
     if ($LASTEXITCODE -ne 0) { throw 'Android 一致性契约检查失败' }
@@ -137,6 +156,10 @@ if (-not $SkipDesktop) {
         (Join-Path $root "dist-desktop\ShengYu-Setup-$Version.exe.blockmap"),
         (Join-Path $root "dist-desktop\latest.yml")
     )
+    # 自动清理 dist-desktop 中更早版本的历史安装包，防止磁盘堆积
+    Get-ChildItem (Join-Path $root 'dist-desktop') -File -ErrorAction SilentlyContinue | Where-Object {
+        $_.Name -match '^ShengYu-(Setup|Portable)-' -and $_.Name -notlike "*$Version*"
+    } | Remove-Item -Force -ErrorAction SilentlyContinue
 }
 
 if (-not $SkipAndroid) {
@@ -144,11 +167,26 @@ if (-not $SkipAndroid) {
     npm run mobile:android:build
     if ($LASTEXITCODE -ne 0) { throw 'Android APK 打包失败' }
     $assets += (Join-Path $root "dist-mobile\ShengYu-Android-$Version.apk")
+    Get-ChildItem (Join-Path $root 'dist-mobile') -File -ErrorAction SilentlyContinue | Where-Object {
+        $_.Name -match '^ShengYu-Android-.*\.apk$' -and $_.Name -notlike "*$Version*"
+    } | Remove-Item -Force -ErrorAction SilentlyContinue
 }
 
 foreach ($asset in $assets) {
     if (-not (Test-Path -LiteralPath $asset)) { throw "缺少构建产物：$asset" }
 }
+
+# 生成 SHA256SUMS.txt 校验清单
+$checksumFile = Join-Path $root "dist-desktop\SHA256SUMS-$Version.txt"
+if (-not (Test-Path -LiteralPath (Split-Path $checksumFile -Parent))) {
+    New-Item -ItemType Directory -Path (Split-Path $checksumFile -Parent) -Force | Out-Null
+}
+$checksumLines = foreach ($asset in $assets) {
+    $hash = (Get-FileHash -LiteralPath $asset -Algorithm SHA256).Hash.ToLowerInvariant()
+    "$hash  $(Split-Path $asset -Leaf)"
+}
+Write-Utf8 $checksumFile (($checksumLines -join "`n") + "`n")
+$assets += $checksumFile
 
 if ($SkipPublish) {
     Step "已完成本地升级与打包（已跳过提交与 GitHub 发布）：v$Version"
@@ -156,16 +194,13 @@ if ($SkipPublish) {
     exit 0
 }
 
-# 5. Commit, tag, and push to GitHub
+# 5. Commit, tag, and push to GitHub (git add -A ensures newly created tracked-eligible files aren't missed)
 Step "提交代码、打标签 $tag 并推送至 GitHub"
 $prevPref = $ErrorActionPreference
 $ErrorActionPreference = 'Continue'
 $lastTag = (git describe --tags --abbrev=0 2>$null)
 $ErrorActionPreference = $prevPref
-Invoke-Native 'git add 失败' { git add -u }
-if (Test-Path -LiteralPath (Join-Path $root 'scripts\release.ps1')) {
-    Invoke-Native 'git add scripts/release.ps1 失败' { git add scripts/release.ps1 }
-}
+Invoke-Native 'git add 失败' { git add -A }
 Invoke-Native 'git commit 失败' { git commit -m "chore(release): v$Version" }
 Invoke-Native "创建标签 $tag 失败" { git tag -a $tag -m "ShengYu Voice Studio $tag" }
 Invoke-Native '推送代码与标签到 GitHub 失败' { git -c http.version=HTTP/1.1 push origin main --follow-tags }
@@ -192,6 +227,7 @@ $commits
 ### 下载说明
 - **Windows 安装包**：``ShengYu-Setup-$Version.exe``（附带 ``latest.yml`` 与 ``.blockmap``，支持桌面端应用内自动更新）
 - **Android 独立版**：``ShengYu-Android-$Version.apk``
+- **校验清单**：``SHA256SUMS-$Version.txt``
 "@
         Write-Utf8 $tempNotes $autoNotes
     }

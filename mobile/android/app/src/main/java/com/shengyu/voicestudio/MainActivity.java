@@ -474,6 +474,8 @@ public class MainActivity extends Activity {
         modeGroup.setOnCheckedChangeListener((group, checkedId) -> {updateMode(checkedId);int primary=themePrimaryColor();styleModeTabs(primary,themeSoftColor(primary));});
         findViewById(R.id.setup_open_mimo_console).setOnClickListener(view -> openMimoConsole());
         findViewById(R.id.settings_open_mimo_console).setOnClickListener(view -> openMimoConsole());
+        View checkUpdateBtn = findViewById(R.id.settings_check_update_button);
+        if (checkUpdateBtn != null) checkUpdateBtn.setOnClickListener(view -> checkAndroidUpdates());
         healthStatus.setOnClickListener(view -> {
             if (hasSavedApiKey()) checkMimoHealth();
             else openMimoConsole();
@@ -2487,6 +2489,89 @@ public class MainActivity extends Activity {
         } catch (android.content.ActivityNotFoundException error) {
             Toast.makeText(this, R.string.open_mimo_console_failed, Toast.LENGTH_LONG).show();
         }
+    }
+
+    private void checkAndroidUpdates() {
+        TextView statusView = findViewById(R.id.settings_update_status);
+        Button btn = findViewById(R.id.settings_check_update_button);
+        if (btn != null) btn.setEnabled(false);
+        if (statusView != null) statusView.setText("正在检查 GitHub 最新版本…");
+        executor.execute(() -> {
+            java.net.HttpURLConnection conn = null;
+            try {
+                java.net.URL url = new java.net.URL("https://api.github.com/repos/YFan945/ShengYu-TTS/releases/latest");
+                conn = (java.net.HttpURLConnection) url.openConnection();
+                conn.setRequestMethod("GET");
+                conn.setConnectTimeout(10000);
+                conn.setReadTimeout(10000);
+                conn.setRequestProperty("Accept", "application/vnd.github+json");
+                conn.setRequestProperty("User-Agent", "ShengYu-Android/" + BuildConfig.VERSION_NAME);
+                int code = conn.getResponseCode();
+                if (code != 200) throw new java.io.IOException("HTTP " + code);
+                java.io.ByteArrayOutputStream baos = new java.io.ByteArrayOutputStream();
+                try (java.io.InputStream in = conn.getInputStream()) {
+                    byte[] buf = new byte[4096];
+                    int n;
+                    while ((n = in.read(buf)) != -1) baos.write(buf, 0, n);
+                }
+                org.json.JSONObject json = new org.json.JSONObject(baos.toString("UTF-8"));
+                String tag = json.optString("tag_name", "").trim();
+                String latest = tag.startsWith("v") || tag.startsWith("V") ? tag.substring(1) : tag;
+                String htmlUrl = json.optString("html_url", "https://github.com/YFan945/ShengYu-TTS/releases");
+                String apkUrl = htmlUrl;
+                org.json.JSONArray assets = json.optJSONArray("assets");
+                if (assets != null) {
+                    for (int i = 0; i < assets.length(); i++) {
+                        org.json.JSONObject asset = assets.optJSONObject(i);
+                        if (asset != null && asset.optString("name", "").toLowerCase(java.util.Locale.ROOT).endsWith(".apk")) {
+                            String dl = asset.optString("browser_download_url", "");
+                            if (dl.startsWith("https://")) { apkUrl = dl; break; }
+                        }
+                    }
+                }
+                boolean hasUpdate = !latest.isEmpty() && compareSemver(latest, BuildConfig.VERSION_NAME) > 0;
+                final String downloadTarget = apkUrl;
+                final String latestLabel = latest;
+                runOnUiThread(() -> {
+                    if (btn != null) btn.setEnabled(true);
+                    if (hasUpdate) {
+                        if (statusView != null) statusView.setText("发现新版本 v" + latestLabel + "（当前 v" + BuildConfig.VERSION_NAME + "）");
+                        new android.app.AlertDialog.Builder(this)
+                                .setTitle("发现新版本 v" + latestLabel)
+                                .setMessage("当前版本为 v" + BuildConfig.VERSION_NAME + "，是否前往下载最新 Android 安装包？")
+                                .setNegativeButton("稍后", null)
+                                .setPositiveButton("前往下载", (d, w) -> {
+                                    try {
+                                        startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(downloadTarget)));
+                                    } catch (Exception ignored) { }
+                                })
+                                .show();
+                    } else {
+                        if (statusView != null) statusView.setText("已是最新版本（v" + BuildConfig.VERSION_NAME + "）");
+                    }
+                });
+            } catch (Exception ignored) {
+                runOnUiThread(() -> {
+                    if (btn != null) btn.setEnabled(true);
+                    if (statusView != null) statusView.setText("暂时无法检查更新（当前 v" + BuildConfig.VERSION_NAME + "）");
+                });
+            } finally {
+                if (conn != null) conn.disconnect();
+            }
+        });
+    }
+
+    private static int compareSemver(String a, String b) {
+        String[] pa = a.split("\\.");
+        String[] pb = b.split("\\.");
+        int len = Math.max(pa.length, pb.length);
+        for (int i = 0; i < len; i++) {
+            int va = 0, vb = 0;
+            try { if (i < pa.length) va = Integer.parseInt(pa[i].replaceAll("[^0-9]", "")); } catch (Exception ignored) { }
+            try { if (i < pb.length) vb = Integer.parseInt(pb[i].replaceAll("[^0-9]", "")); } catch (Exception ignored) { }
+            if (va != vb) return Integer.compare(va, vb);
+        }
+        return 0;
     }
 
     private void checkMimoHealth(){
