@@ -491,8 +491,8 @@ async function createWindow() {
     settlePendingDialogs();
     mainWindow = null;
   });
-  await mainWindow.loadURL(url);
   configureDesktopUpdates();
+  await mainWindow.loadURL(url);
   if (!process.env.MIMO_API_KEY) {
     const result = await showAppDialog({
       type: "info",

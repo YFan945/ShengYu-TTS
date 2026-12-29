@@ -79,7 +79,10 @@ export function Sidebar() {
       else setUpdateState((prev) => ({ ...prev, version: info.version || prev.version }));
     }).catch(() => undefined);
     const unsub = desktop.onUpdateStatus?.((next) => {
-      if (active && next) setUpdateState(next);
+      if (active && next) {
+        setSupportsUpdates(true);
+        setUpdateState(next);
+      }
     });
     return () => {
       active = false;
@@ -287,16 +290,50 @@ export function Sidebar() {
                 />
               </svg>
             ) : (
-              /* eslint-disable-next-line @next/next/no-img-element */
-              <img
-                src="/update-badge.png"
-                alt=""
-                width={34}
-                height={34}
-                draggable={false}
-                className="sidebar-update-img"
+              <svg
+                viewBox="0 0 36 36"
+                width="34"
+                height="34"
+                className="sidebar-update-svg"
                 aria-hidden="true"
-              />
+              >
+                <defs>
+                  <linearGradient id="shengyu-badge-bg" x1="0%" y1="0%" x2="100%" y2="100%">
+                    <stop offset="0%" stopColor="var(--surface)" />
+                    <stop offset="100%" stopColor="var(--coral-soft)" />
+                  </linearGradient>
+                </defs>
+                <circle cx="18" cy="18" r="17" fill="url(#shengyu-badge-bg)" />
+                {/* 外环圆弧 + 顺势上扬箭头 */}
+                <path
+                  d="M21.4 9.2 A9.4 9.4 0 1 0 26.8 15.2"
+                  fill="none"
+                  stroke="var(--coral)"
+                  strokeWidth="2.35"
+                  strokeLinecap="round"
+                />
+                <path
+                  d="M11.6 22.8 C15.2 23.6 18 21.4 18 17.6 L18 13.8"
+                  fill="none"
+                  stroke="var(--coral)"
+                  strokeWidth="2.35"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                />
+                <path
+                  d="M14.7 16.5 L18 13.2 L21.3 16.5"
+                  fill="none"
+                  stroke="var(--coral)"
+                  strokeWidth="2.35"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                />
+                {/* 右上缺口四角星芒 */}
+                <path
+                  d="M25.2 8.2 L26.0 10.2 L28.0 11.0 L26.0 11.8 L25.2 13.8 L24.4 11.8 L22.4 11.0 L24.4 10.2 Z"
+                  fill="var(--tab-2)"
+                />
+              </svg>
             )}
             {isReady && <i className="update-dot" aria-hidden="true" />}
           </button>
