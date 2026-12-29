@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { strToU8, zipSync } from "fflate";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
-import { applyRoleTemplate, formatStructuredScript, parseDialogue, parseStructuredScript } from "@/lib/script-dialogue";
+import { applyRoleTemplate, formatStructuredScript, inferRoleBaseDirection, parseDialogue, parseStructuredScript } from "@/lib/script-dialogue";
 import type { ScriptSegment } from "@/lib/types";
 
 let dataRoot: string;
@@ -85,6 +85,57 @@ describe("多角色脚本", () => {
     expect(exported).toContain("pause: 450ms");
     expect(exported).toContain("voice: 冰糖");
     expect(exported).toContain("小女孩（压低声音）：快看那边！");
+  });
+
+  it("将全局角色导演词与每句括号提示词拼接，并能准确反推出全局默认导演词", () => {
+    const voices = [
+      { id: "v-bt", name: "冰糖" },
+      { id: "v-sd", name: "苏打" },
+    ];
+    const script = [
+      "---",
+      "pause: 300ms",
+      "voices:",
+      "  林晚:",
+      "    voice: 冰糖",
+      "    direction: 青春清甜，自然口语化，语速轻快略带俏皮，像熟络的大学女同学日常聊天",
+      "  陈屿:",
+      "    voice: 苏打",
+      "    direction: 明朗松弛的少年感，语速自然适中，带一点爱吐槽又靠谱的幽默感",
+      "---",
+      "",
+      "林晚（小跑着追上来，略带喘气）：哎哎哎，陈屿！",
+      "陈屿（回头，有些意外）：哟，林晚？",
+      "林晚：别提了，刚刚选修课点名。",
+      "陈屿：哈哈哈，老周的常规操作了。",
+    ].join("\n");
+
+    const parsed = parseStructuredScript(script, voices, "v-bt");
+    expect(parsed.segments[0].direction).toBe(
+      "青春清甜，自然口语化，语速轻快略带俏皮，像熟络的大学女同学日常聊天，小跑着追上来，略带喘气",
+    );
+    expect(parsed.segments[1].direction).toBe(
+      "明朗松弛的少年感，语速自然适中，带一点爱吐槽又靠谱的幽默感，回头，有些意外",
+    );
+    expect(parsed.segments[2].direction).toBe(
+      "青春清甜，自然口语化，语速轻快略带俏皮，像熟络的大学女同学日常聊天",
+    );
+
+    const linWanDirs = parsed.segments.filter((s) => s.role === "林晚").map((s) => s.direction);
+    expect(inferRoleBaseDirection(linWanDirs)).toBe(
+      "青春清甜，自然口语化，语速轻快略带俏皮，像熟络的大学女同学日常聊天",
+    );
+
+    const segObjs: ScriptSegment[] = parsed.segments.map((s, i) => ({ ...s, id: String(i), pauseMs: 300 }));
+    const updated = applyRoleTemplate(
+      segObjs,
+      "林晚",
+      "v-bt",
+      "温柔明朗",
+      "青春清甜，自然口语化，语速轻快略带俏皮，像熟络的大学女同学日常聊天",
+    );
+    expect(updated[0].direction).toBe("温柔明朗，小跑着追上来，略带喘气");
+    expect(updated[2].direction).toBe("温柔明朗");
   });
 
 

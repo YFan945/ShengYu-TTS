@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowDown,
   ArrowDownToLine,
@@ -26,7 +26,9 @@ import {
   AI_SCRIPT_PROMPT_TEMPLATE,
   SAMPLE_STRUCTURED_SCRIPT,
   applyRoleTemplate,
+  extractLocalDirection,
   formatStructuredScript,
+  inferRoleBaseDirection,
   parseStructuredScript,
 } from "@/lib/script-dialogue";
 import { useAudioDock } from "@/components/audio-dock-provider";
@@ -41,35 +43,45 @@ export interface RoleSummary {
 }
 
 export function computeRoleSummaries(segments: ScriptSegment[]): RoleSummary[] {
-  const map = new Map<string, RoleSummary>();
+  const grouped = new Map<string, { voiceAssetId: string; directions: string[]; count: number }>();
   for (const seg of segments) {
     const role = (seg.role || "旁白").trim() || "旁白";
-    const existing = map.get(role);
+    const existing = grouped.get(role);
     if (!existing) {
-      map.set(role, { role, voiceAssetId: seg.voiceAssetId, direction: seg.direction, count: 1 });
+      grouped.set(role, { voiceAssetId: seg.voiceAssetId, directions: [seg.direction], count: 1 });
     } else {
+      existing.directions.push(seg.direction);
       existing.count += 1;
     }
   }
-  return Array.from(map.values());
+  return Array.from(grouped.entries()).map(([role, data]) => ({
+    role,
+    voiceAssetId: data.voiceAssetId,
+    direction: inferRoleBaseDirection(data.directions),
+    count: data.count,
+  }));
 }
 
 /**
- * 左侧面板专用的「角色音色与导演表」+「默认段间停顿」
+ * 左侧面板专用的「角色音色与导演表」+「生成格式」+「默认段间停顿」
  * 仅在多段脚本模式显示于左栏，彻底消除与单段设置栏、分镜卡片之间的重复。
  */
 export function RoleCastPanel({
   segments,
   voices,
+  format,
   defaultPauseMs,
   busy,
+  onFormatChange,
   onDefaultPauseChange,
   onChange,
 }: {
   segments: ScriptSegment[];
   voices: VoiceAssetDto[];
+  format: "wav" | "mp3";
   defaultPauseMs: number;
   busy: boolean;
+  onFormatChange: (format: "wav" | "mp3") => void;
   onDefaultPauseChange: (ms: number) => void;
   onChange: (next: ScriptSegment[]) => void;
 }) {
@@ -99,7 +111,7 @@ export function RoleCastPanel({
                       aria-label={`${item.role}的音色`}
                       disabled={busy}
                       value={matchedVoice ? item.voiceAssetId : ""}
-                      onChange={(e) => onChange(applyRoleTemplate(segments, item.role, e.target.value, item.direction))}
+                      onChange={(e) => onChange(applyRoleTemplate(segments, item.role, e.target.value, item.direction, item.direction))}
                     >
                       <option value="" disabled>请选择音色</option>
                       {voices.map((voice) => (
@@ -115,13 +127,29 @@ export function RoleCastPanel({
                     maxLength={4000}
                     disabled={busy}
                     value={item.direction}
-                    onChange={(e) => onChange(applyRoleTemplate(segments, item.role, item.voiceAssetId, e.target.value))}
+                    onChange={(e) => onChange(applyRoleTemplate(segments, item.role, item.voiceAssetId, e.target.value, item.direction))}
                   />
                 </div>
               );
             })}
           </div>
         )}
+      </div>
+
+      <div className="inspector-block bordered">
+        <div className="inspector-block-head">
+          <span>生成格式</span>
+        </div>
+        <div className="format-grid">
+          <button type="button" disabled={busy} className={format === "wav" ? "format-card active" : "format-card"} onClick={() => onFormatChange("wav")}>
+            <strong>WAV 无损</strong>
+            <small>母带级 · 24kHz</small>
+          </button>
+          <button type="button" disabled={busy} className={format === "mp3" ? "format-card active" : "format-card"} onClick={() => onFormatChange("mp3")}>
+            <strong>MP3 轻量</strong>
+            <small>便于分享传播</small>
+          </button>
+        </div>
       </div>
 
       <div className="inspector-block bordered">
@@ -201,6 +229,50 @@ export function ScriptSegmentsEditor({
   const [dragOverId, setDragOverId] = useState<string | null>(null);
   const [copiedPrompt, setCopiedPrompt] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const scrollBodyRef = useRef<HTMLDivElement>(null);
+  const autoScrollVelocity = useRef(0);
+  const autoScrollRaf = useRef<number | null>(null);
+
+  function stopDragAutoScroll() {
+    autoScrollVelocity.current = 0;
+    if (autoScrollRaf.current !== null) {
+      window.cancelAnimationFrame(autoScrollRaf.current);
+      autoScrollRaf.current = null;
+    }
+  }
+
+  function updateDragAutoScroll(clientY: number) {
+    const container = scrollBodyRef.current;
+    if (!container) return;
+    const rect = container.getBoundingClientRect();
+    const edgeZone = 76;
+    const maxSpeed = 16;
+    let velocity = 0;
+    if (clientY < rect.top + edgeZone) {
+      const ratio = Math.min(1, (rect.top + edgeZone - clientY) / edgeZone);
+      velocity = -Math.max(3, Math.round(ratio * maxSpeed));
+    } else if (clientY > rect.bottom - edgeZone) {
+      const ratio = Math.min(1, (clientY - (rect.bottom - edgeZone)) / edgeZone);
+      velocity = Math.max(3, Math.round(ratio * maxSpeed));
+    }
+    autoScrollVelocity.current = velocity;
+    if (velocity !== 0 && autoScrollRaf.current === null) {
+      const step = () => {
+        const el = scrollBodyRef.current;
+        if (!el || autoScrollVelocity.current === 0) {
+          autoScrollRaf.current = null;
+          return;
+        }
+        el.scrollTop += autoScrollVelocity.current;
+        autoScrollRaf.current = window.requestAnimationFrame(step);
+      };
+      autoScrollRaf.current = window.requestAnimationFrame(step);
+    } else if (velocity === 0) {
+      stopDragAutoScroll();
+    }
+  }
+
+  useEffect(() => () => stopDragAutoScroll(), []);
 
   const missing = segments.flatMap((segment, index) => segment.generationId && segment.audioUrl ? [] : [index + 1]);
   const readyCount = segments.length - missing.length;
@@ -387,14 +459,25 @@ export function ScriptSegmentsEditor({
           </button>
         </div>
         {segments.length > 0 && (
-          <button
-            type="button"
-            className="button ghost compact-btn"
-            onClick={exportStructuredMarkdown}
-            title="导出为 YAML Frontmatter + 剧本正文 (.md)"
-          >
-            <ArrowDownToLine size={14} />导出 .md
-          </button>
+          <div className="segments-bar-group">
+            <button
+              type="button"
+              className="button ghost compact-btn"
+              onClick={exportStructuredMarkdown}
+              title="导出为 YAML Frontmatter + 剧本正文 (.md)"
+            >
+              <ArrowDownToLine size={14} />导出 .md
+            </button>
+            <button
+              type="button"
+              className="button ghost compact-btn"
+              disabled={exportDisabled}
+              onClick={() => void onMergeAll("srt")}
+              title={exportDisabled ? "所有段落完成生成后可导出时间轴字幕 (.srt)" : "导出时间轴字幕 (.srt)"}
+            >
+              <ArrowDownToLine size={14} />导出 .srt
+            </button>
+          </div>
         )}
       </div>
 
@@ -410,7 +493,21 @@ export function ScriptSegmentsEditor({
       )}
 
       {/* Clean Screenplay-Style Dialogue List (Overrides collapsed by default to avoid repetition!) */}
-      <div className="segments-scroll-body">
+      <div
+        ref={scrollBodyRef}
+        className="segments-scroll-body"
+        onDragOver={(e) => {
+          if (!draggingId) return;
+          e.preventDefault();
+          updateDragAutoScroll(e.clientY);
+        }}
+        onDrop={() => stopDragAutoScroll()}
+        onDragLeave={(e) => {
+          if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+            stopDragAutoScroll();
+          }
+        }}
+      >
         {!segments.length ? (
           <div className="segments-empty">
             <FileText size={26} />
@@ -429,7 +526,8 @@ export function ScriptSegmentsEditor({
               const roleTpl = roleMap.get(roleKey);
               const voiceObj = voices.find((v) => v.id === seg.voiceAssetId);
               const hasCustomVoice = Boolean(roleTpl && seg.voiceAssetId !== roleTpl.voiceAssetId);
-              const hasCustomDir = Boolean(roleTpl && seg.direction.trim() !== roleTpl.direction.trim());
+              const localDirCue = roleTpl ? extractLocalDirection(seg.direction, roleTpl.direction) : "";
+              const hasCustomDir = Boolean(localDirCue);
               const hasCustomPause = seg.pauseMs !== defaultPauseMs;
               const hasOverride = hasCustomVoice || hasCustomDir || hasCustomPause;
               const isExpanded = Boolean(expandedIds[seg.id]);
@@ -451,8 +549,10 @@ export function ScriptSegmentsEditor({
                     e.dataTransfer.setData("text/plain", seg.id);
                   }}
                   onDragOver={(e) => {
-                    if (!draggingId || draggingId === seg.id) return;
+                    if (!draggingId) return;
                     e.preventDefault();
+                    updateDragAutoScroll(e.clientY);
+                    if (draggingId === seg.id) return;
                     e.dataTransfer.dropEffect = "move";
                     if (dragOverId !== seg.id) setDragOverId(seg.id);
                   }}
@@ -461,12 +561,14 @@ export function ScriptSegmentsEditor({
                   }}
                   onDrop={(e) => {
                     e.preventDefault();
+                    stopDragAutoScroll();
                     const sourceId = draggingId || e.dataTransfer.getData("text/plain");
                     reorderSegment(sourceId, seg.id);
                     setDraggingId(null);
                     setDragOverId(null);
                   }}
                   onDragEnd={() => {
+                    stopDragAutoScroll();
                     setDraggingId(null);
                     setDragOverId(null);
                   }}
@@ -487,8 +589,8 @@ export function ScriptSegmentsEditor({
                     />
                     <span className="seg-meta-summary">
                       <em>{voiceObj?.name || "未选音色"}</em>
-                      {hasCustomDir && seg.direction.trim() && (
-                        <b className="seg-override-pill" title={seg.direction}>单句覆写：{seg.direction.slice(0, 14)}{seg.direction.length > 14 ? "…" : ""}</b>
+                      {hasCustomDir && (
+                        <b className="seg-override-pill" title={seg.direction}>单句补充：{localDirCue.slice(0, 16)}{localDirCue.length > 16 ? "…" : ""}</b>
                       )}
                       {hasCustomPause && <b className="seg-override-pill">{seg.pauseMs}ms</b>}
                     </span>
@@ -619,15 +721,12 @@ export function ScriptSegmentsEditor({
           )}
         </div>
         <div className="segments-bar-group">
-          <span className="export-hint">拼接导出:</span>
+          <span className="export-hint">合成完整音频:</span>
           <button type="button" className="button ghost compact-btn" disabled={exportDisabled} onClick={() => void onMergeAll("wav")}>
             {merging ? <LoaderCircle className="spin" size={14} /> : <Combine size={14} />}WAV
           </button>
           <button type="button" className="button ghost compact-btn" disabled={exportDisabled} onClick={() => void onMergeAll("mp3")}>
             MP3
-          </button>
-          <button type="button" className="button ghost compact-btn" disabled={exportDisabled} onClick={() => void onMergeAll("srt")}>
-            SRT 字幕
           </button>
         </div>
       </div>

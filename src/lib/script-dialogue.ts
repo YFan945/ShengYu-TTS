@@ -16,11 +16,80 @@ export function parseDialogue(script: string) {
   return parts;
 }
 
-export function applyRoleTemplate(segments: ScriptSegment[], role: string, voiceAssetId: string, direction: string) {
-  return segments.map((segment) => segment.role === role &&
-    (segment.voiceAssetId !== voiceAssetId || segment.direction !== direction)
-    ? { ...segment, voiceAssetId, direction, generationId: null, audioUrl: null }
-    : segment);
+export function combineDirections(baseDirection: string, lineDirection?: string): string {
+  const base = (baseDirection || "").trim().replace(/[，,。；;]+$/, "");
+  const local = (lineDirection || "").trim();
+  if (!local) return (baseDirection || "").trim();
+  if (!base) return local;
+  if (base === local || base.includes(local)) return (baseDirection || "").trim();
+  return `${base}，${local}`;
+}
+
+export function extractLocalDirection(fullDirection: string, baseDirection: string): string {
+  const full = (fullDirection || "").trim();
+  const base = (baseDirection || "").trim().replace(/[，,。；;]+$/, "");
+  if (!full) return "";
+  if (!base) return full;
+  if (full === base) return "";
+  for (const sep of ["，", ",", "；", ";", " "]) {
+    if (full.startsWith(base + sep)) {
+      return full.slice(base.length + sep.length).trim();
+    }
+  }
+  return full !== (baseDirection || "").trim() ? full : "";
+}
+
+export function inferRoleBaseDirection(directions: string[]): string {
+  if (!directions.length) return "";
+  // 若该角色存在无导演词的片段，说明该角色没有统一的全局默认导演词
+  if (directions.some((d) => !d.trim())) return "";
+  const nonEmpty = directions.map((d) => d.trim());
+  if (nonEmpty.length === 1) return nonEmpty[0];
+  // 优先选出最短且被所有片段作为前缀共享的全局导演词
+  const sorted = [...new Set(nonEmpty)].sort((a, b) => a.length - b.length);
+  const shortest = sorted[0];
+  const shortestClean = shortest.replace(/[，,。；;]+$/, "");
+  const allShareShortest = nonEmpty.every(
+    (d) => d === shortest || d.startsWith(shortestClean + "，") || d.startsWith(shortestClean + ","),
+  );
+  if (allShareShortest) return shortest;
+  // 若所有片段都各自带有括号补充，提取按逗号对齐的最长公共前缀
+  const splitList = nonEmpty.map((d) => d.split("，"));
+  const minLen = Math.min(...splitList.map((parts) => parts.length));
+  const common: string[] = [];
+  for (let i = 0; i < minLen; i += 1) {
+    const token = splitList[0][i];
+    if (splitList.every((parts) => parts[i] === token)) {
+      common.push(token);
+    } else {
+      break;
+    }
+  }
+  if (common.length > 0) return common.join("，");
+  return nonEmpty[0];
+}
+
+export function applyRoleTemplate(
+  segments: ScriptSegment[],
+  role: string,
+  voiceAssetId: string,
+  direction: string,
+  previousBaseDirection?: string,
+) {
+  const prevBase = previousBaseDirection !== undefined
+    ? previousBaseDirection
+    : inferRoleBaseDirection(segments.filter((s) => s.role === role).map((s) => s.direction));
+  return segments.map((segment) => {
+    if (segment.role !== role) return segment;
+    const localSuffix = prevBase ? extractLocalDirection(segment.direction, prevBase) : "";
+    const nextDirection = localSuffix && segment.direction.startsWith(prevBase.replace(/[，,。；;]+$/, ""))
+      ? combineDirections(direction, localSuffix)
+      : direction;
+    if (segment.voiceAssetId !== voiceAssetId || segment.direction !== nextDirection) {
+      return { ...segment, voiceAssetId, direction: nextDirection, generationId: null, audioUrl: null };
+    }
+    return segment;
+  });
 }
 
 export interface ParsedRoleConfig {
@@ -284,10 +353,11 @@ export function parseStructuredScript(
   const roles = Array.from(roleConfigs.values());
   const segments: ParsedScriptSegment[] = rawSegments.map((item) => {
     const cfg = roleConfigs.get(item.role);
+    const baseDirection = (cfg?.direction || defaultDirection).trim();
     return {
       role: item.role,
       voiceAssetId: item.voiceOverride || cfg?.voiceAssetId || defaultVoiceId || voices[0]?.id || "",
-      direction: item.directionOverride ?? (cfg?.direction || defaultDirection),
+      direction: combineDirections(baseDirection, item.directionOverride),
       text: item.text,
     };
   });
@@ -309,9 +379,12 @@ export function formatStructuredScript(
   for (const seg of segments) {
     const role = (seg.role || "旁白").trim() || "旁白";
     if (!roleTemplates.has(role)) {
+      const roleDirs = segments
+        .filter((item) => ((item.role || "旁白").trim() || "旁白") === role)
+        .map((item) => item.direction);
       roleTemplates.set(role, {
         voiceName: voiceNameOf(seg.voiceAssetId),
-        direction: seg.direction.trim(),
+        direction: inferRoleBaseDirection(roleDirs),
       });
     }
   }
@@ -332,8 +405,8 @@ export function formatStructuredScript(
     const role = (seg.role || "旁白").trim() || "旁白";
     const tpl = roleTemplates.get(role);
     const dir = seg.direction.trim();
-    const diffDir = tpl && dir && dir !== tpl.direction;
-    const prefix = diffDir ? `${role}（${dir}）` : role;
+    const localDir = tpl ? extractLocalDirection(dir, tpl.direction) : "";
+    const prefix = localDir ? `${role}（${localDir}）` : role;
     return `${prefix}：${seg.text.trim()}`;
   });
 

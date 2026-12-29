@@ -140,7 +140,7 @@ npm.cmd run mobile:android:setup
 npm.cmd run mobile:android:build
 ```
 
-产物为 `dist-mobile/ShengYu-Android-0.6.0.apk`。它使用 Android 调试签名，适合侧载和功能验收；发布到应用商店前必须改用长期保存的正式签名密钥。独立版与桌面/Web 端支持双向 ZIP 备份合并恢复。
+产物为 `dist-mobile/ShengYu-Android-0.6.1.apk`。它使用 Android 调试签名，适合侧载和功能验收；发布到应用商店前必须改用长期保存的正式签名密钥。独立版与桌面/Web 端支持双向 ZIP 备份合并恢复。
 
 桌面/Web 与 Android 的功能一致性清单位于 `mobile/android/PARITY_CONTRACT.md`，可执行静态契约检查：
 

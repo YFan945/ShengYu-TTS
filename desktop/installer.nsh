@@ -164,11 +164,15 @@ FunctionEnd
       StrCpy $ShengYuShortcutRequested ${BST_CHECKED}
     ${EndIf}
     ${If} $ShengYuShortcutRequested == ${BST_CHECKED}
-      CreateShortCut "$DESKTOP\ShengYu Voice Studio.lnk" "$INSTDIR\${APP_EXECUTABLE_FILENAME}"
+      CreateShortCut "$DESKTOP\ShengYu Voice Studio.lnk" "$INSTDIR\${APP_EXECUTABLE_FILENAME}" "" "$INSTDIR\${APP_EXECUTABLE_FILENAME}" 0
     ${Else}
       Delete "$DESKTOP\ShengYu Voice Studio.lnk"
     ${EndIf}
+  ${Else}
+    IfFileExists "$DESKTOP\ShengYu Voice Studio.lnk" 0 +2
+      CreateShortCut "$DESKTOP\ShengYu Voice Studio.lnk" "$INSTDIR\${APP_EXECUTABLE_FILENAME}" "" "$INSTDIR\${APP_EXECUTABLE_FILENAME}" 0
   ${EndIf}
+  System::Call 'shell32::SHChangeNotify(i 0x08000000, i 0, i 0, i 0)'
 !macroend
 !endif
 

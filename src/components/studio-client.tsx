@@ -628,7 +628,7 @@ export function StudioClient() {
           voiceAssetId: segment.voiceAssetId,
           text: segment.text,
           direction: segment.direction,
-          format: "wav",
+          format,
         }),
       });
       const body = await response.json();
@@ -709,13 +709,9 @@ export function StudioClient() {
       setSelected((ids) => [merged.id, ...ids].slice(0, 2));
       if (merged.audioUrl) {
         dock.loadTrack(toDockTrack(merged, 1));
-        const link = document.createElement("a");
-        link.href = merged.audioUrl + "?download=1";
-        link.download = "";
-        link.click();
       }
-      setMessage("已拼接 " + segments.length + " 段音频并保存为 " + targetFormat.toUpperCase() + "。");
-      if (merged.audioUrl) notifyAudioComplete("音频拼接完成", "拼接音频已保存到项目版本。");
+      setMessage("已合成 " + segments.length + " 段完整音频（" + targetFormat.toUpperCase() + "），可在右侧项目版本中试听或下载。");
+      if (merged.audioUrl) notifyAudioComplete("完整音频合成完成", "完整音频已保存到右侧项目版本。");
     } catch (error) {
       setMessage(error instanceof Error ? error.message : "导出失败");
     } finally {
@@ -904,7 +900,7 @@ export function StudioClient() {
             )}
 
             <div className="inspector-block bordered">
-              <div className="inspector-block-head"><span>导出格式</span></div>
+              <div className="inspector-block-head"><span>生成格式</span></div>
               <div className="format-grid">
                 <button type="button" className={format === "wav" ? "format-card active" : "format-card"} onClick={() => setFormat("wav")}>
                   <strong>WAV 无损</strong>
@@ -949,8 +945,10 @@ export function StudioClient() {
           <RoleCastPanel
             segments={segments}
             voices={voices}
+            format={format}
             defaultPauseMs={defaultPauseMs}
             busy={busy || anySegmentBusy || changingProject}
+            onFormatChange={setFormat}
             onDefaultPauseChange={setDefaultPauseMs}
             onChange={updateSegmentsWithFailureCleanup}
           />
