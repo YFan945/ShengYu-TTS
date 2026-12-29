@@ -34,14 +34,19 @@ export function DesktopDialogHost() {
   }, []);
 
   useEffect(() => {
-    const bridge = (window as Window & { shengyuDesktop?: DesktopDialogBridge }).shengyuDesktop;
+    const win = window as Window & { shengyuDesktop?: DesktopDialogBridge; __shengyuDialogHostReady?: boolean };
+    const bridge = win.shengyuDesktop;
     if (!bridge?.onDesktopDialog) return;
     const unsub = bridge.onDesktopDialog((next) => {
       setChecked(false);
       setRequest(next);
     });
+    win.__shengyuDialogHostReady = true;
     bridge.notifyDialogHostReady?.();
-    return () => unsub();
+    return () => {
+      win.__shengyuDialogHostReady = false;
+      unsub();
+    };
   }, []);
 
   useEffect(() => {

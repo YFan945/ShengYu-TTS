@@ -83,14 +83,25 @@ function settlePendingDialogs() {
   }
 }
 
+async function isRendererDialogReady() {
+  if (!mainWindow || mainWindow.isDestroyed()) return false;
+  if (dialogHostReady) return true;
+  try {
+    const ready = await mainWindow.webContents.executeJavaScript("Boolean(window.__shengyuDialogHostReady)", true);
+    if (ready) {
+      markDialogHostReady();
+      return true;
+    }
+  } catch { /* ignore */ }
+  return waitForDialogHost(1500);
+}
+
 async function showAppDialog(options) {
   const buttons = Array.isArray(options.buttons) && options.buttons.length > 0 ? options.buttons : ["知道了"];
   const defaultId = typeof options.defaultId === "number" ? options.defaultId : 0;
   const cancelId = typeof options.cancelId === "number" ? options.cancelId : buttons.length - 1;
-  if (mainWindow && !mainWindow.isDestroyed() && !dialogHostReady) {
-    await waitForDialogHost(1500);
-  }
-  if (!mainWindow || mainWindow.isDestroyed() || !dialogHostReady) {
+  const ready = await isRendererDialogReady();
+  if (!mainWindow || mainWindow.isDestroyed() || !ready) {
     return mainWindow && !mainWindow.isDestroyed()
       ? dialog.showMessageBox(mainWindow, { ...options, buttons, defaultId, cancelId })
       : dialog.showMessageBox({ ...options, buttons, defaultId, cancelId });
@@ -393,7 +404,8 @@ async function createWindow() {
   });
   const isTrustedRendererEvent = (event) => {
     if (!mainWindow || mainWindow.isDestroyed()) return false;
-    if (event.sender !== mainWindow.webContents || event.senderFrame !== mainWindow.webContents.mainFrame) return false;
+    if (event.sender !== mainWindow.webContents) return false;
+    if (!event.senderFrame || event.senderFrame.parent !== null) return false;
     try {
       return new URL(event.senderFrame.url).origin === url;
     } catch {
