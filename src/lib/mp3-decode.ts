@@ -1,0 +1,28 @@
+import { MPEGDecoder } from "mpg123-decoder";
+import { pcm16ToWav } from "@/lib/storage";
+
+export async function decodeMp3ToWav(bytes: Buffer): Promise<Buffer> {
+  const decoder = new MPEGDecoder({ enableGapless: true });
+  try {
+    await decoder.ready;
+    const decoded = decoder.decode(new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength));
+    const channels = decoded.channelData;
+    const frameCount = decoded.samplesDecoded;
+    if (!channels.length || frameCount <= 0 || !decoded.sampleRate) {
+      throw new Error("MP3 音频解码失败或内容为空");
+    }
+    const pcm = Buffer.alloc(frameCount * 2);
+    for (let i = 0; i < frameCount; i += 1) {
+      let sum = 0;
+      for (let ch = 0; ch < channels.length; ch += 1) {
+        sum += channels[ch][i] ?? 0;
+      }
+      const clamped = Math.max(-1, Math.min(1, sum / channels.length));
+      const int16 = clamped < 0 ? Math.round(clamped * 32768) : Math.round(clamped * 32767);
+      pcm.writeInt16LE(Math.max(-32768, Math.min(32767, int16)), i * 2);
+    }
+    return pcm16ToWav(pcm, decoded.sampleRate);
+  } finally {
+    decoder.free();
+  }
+}
