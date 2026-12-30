@@ -1,5 +1,6 @@
 const { app, autoUpdater: electronAutoUpdater, BrowserWindow, Menu, Notification, Tray, dialog, ipcMain, nativeImage, nativeTheme, shell } = require("electron");
 const { spawn } = require("node:child_process");
+const { randomBytes } = require("node:crypto");
 const { createServer } = require("node:net");
 const { existsSync, mkdirSync, readFileSync, writeFileSync, appendFileSync, renameSync, statSync } = require("node:fs");
 const path = require("node:path");
@@ -44,6 +45,7 @@ configureUserDataPath();
 app.setName("ShengYu Voice Studio");
 if (process.platform === "win32") app.setAppUserModelId("com.shengyu.voice-studio");
 
+const desktopToken = randomBytes(32).toString("hex");
 let mainWindow = null;
 let serverProcess = null;
 let tray = null;
@@ -318,7 +320,7 @@ function waitForServer(url, timeoutMs = 30000) {
   const started = Date.now();
   return new Promise((resolve, reject) => {
     const check = () => {
-      const request = http.get(url, (response) => {
+      const request = http.get(url, { headers: { "x-shengyu-desktop-token": desktopToken } }, (response) => {
         response.setEncoding("utf8");
         let body = "";
         response.on("data", (chunk) => {
@@ -362,6 +364,7 @@ async function startLocalServer() {
     HOSTNAME: "127.0.0.1",
     SHENGYU_DATA_DIR: dataRoot,
     SHENGYU_USER_DATA_DIR: app.getPath("userData"),
+    SHENGYU_DESKTOP_TOKEN: desktopToken,
     NODE_PATH: [path.join(runtimeRoot, "server", "server_modules"), process.env.NODE_PATH].filter(Boolean).join(path.delimiter),
   };
   serverProcess = spawn(nodeExecutable, [serverEntry], {
@@ -491,6 +494,13 @@ async function createWindow() {
     settlePendingDialogs();
     mainWindow = null;
   });
+  mainWindow.webContents.session.webRequest.onBeforeSendHeaders(
+    { urls: [`${url}/*`] },
+    (details, callback) => {
+      details.requestHeaders["X-ShengYu-Desktop-Token"] = desktopToken;
+      callback({ requestHeaders: details.requestHeaders });
+    },
+  );
   configureDesktopUpdates();
   await mainWindow.loadURL(url);
   if (!process.env.MIMO_API_KEY) {

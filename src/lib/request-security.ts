@@ -1,4 +1,25 @@
 const LOOPBACK_HOSTS = new Set(["127.0.0.1", "localhost", "[::1]"]);
+export const DESKTOP_TOKEN_HEADER = "x-shengyu-desktop-token";
+
+function constantTimeEqual(a: string, b: string): boolean {
+  const encoder = new TextEncoder();
+  const ab = encoder.encode(a);
+  const bb = encoder.encode(b);
+  if (ab.length !== bb.length) return false;
+  let diff = 0;
+  for (let i = 0; i < ab.length; i += 1) {
+    diff |= ab[i] ^ bb[i];
+  }
+  return diff === 0;
+}
+
+export function hasValidDesktopToken(request: Request): boolean {
+  const expected = process.env.SHENGYU_DESKTOP_TOKEN?.trim();
+  if (!expected) return true;
+  const provided = request.headers.get(DESKTOP_TOKEN_HEADER)?.trim() || "";
+  if (!provided) return false;
+  return constantTimeEqual(provided, expected);
+}
 
 function requestAuthority(request: Request): URL | null {
   try {
@@ -52,6 +73,9 @@ export function isTrustedSameOriginRequest(request: Request): boolean {
 
 export function localApi<Args extends unknown[]>(handler: (request: Request, ...args: Args) => Response | Promise<Response>) {
   return async (request: Request, ...args: Args): Promise<Response> => {
+    if (!hasValidDesktopToken(request)) {
+      return Response.json({ error: "仅允许通过声屿桌面应用访问本地服务" }, { status: 403 });
+    }
     if (!isTrustedSameOriginRequest(request)) {
       return Response.json({ error: "拒绝跨站或未授权主机的请求" }, { status: 403 });
     }

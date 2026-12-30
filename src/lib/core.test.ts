@@ -9,7 +9,7 @@ import { bulkActionSchema, cleanupActionSchema, type GenerationRequest } from "@
 import { SYSTEM_VOICES } from "@/lib/voice-catalog";
 import { isSafeBackupPath, trashPurgeAt, TRASH_RETENTION_MS } from "@/lib/workspace-rules";
 import { cloneVoiceSignature, normalizeVoiceText } from "@/lib/voice-dedup";
-import { isTrustedSameOriginRequest, localApi } from "@/lib/request-security";
+import { DESKTOP_TOKEN_HEADER, hasValidDesktopToken, isTrustedSameOriginRequest, localApi } from "@/lib/request-security";
 import { QueueCancelledError, Semaphore } from "@/lib/queue";
 import { createRangeAudioResponse } from "@/lib/audio-response";
 import { buildContentDisposition, buildReadableAudioFilename } from "@/lib/audio-filename";
@@ -192,6 +192,33 @@ describe("请求校验与坏数据防御", () => {
     expect(parseGenerationInput(JSON.stringify({ mode: "unknown" }))).toEqual(FALLBACK_INPUT);
     const valid = JSON.stringify({ mode: "preset", text: "你好", voice: "冰糖", direction: "", format: "wav" });
     expect(parseGenerationInput(valid)).toMatchObject({ mode: "preset", text: "你好" });
+  });
+
+  it("启用 SHENGYU_DESKTOP_TOKEN 后拒绝外部浏览器直接访问本地接口", async () => {
+    const prev = process.env.SHENGYU_DESKTOP_TOKEN;
+    try {
+      delete process.env.SHENGYU_DESKTOP_TOKEN;
+      expect(hasValidDesktopToken(new Request("http://127.0.0.1:3000/api/settings"))).toBe(true);
+
+      process.env.SHENGYU_DESKTOP_TOKEN = "secret-token-value-123456";
+      const guarded = localApi(() => Response.json({ ok: true }));
+
+      const missingRes = await guarded(new Request("http://127.0.0.1:3000/api/settings"));
+      expect(missingRes.status).toBe(403);
+
+      const wrongRes = await guarded(new Request("http://127.0.0.1:3000/api/settings", {
+        headers: { [DESKTOP_TOKEN_HEADER]: "wrong-token" },
+      }));
+      expect(wrongRes.status).toBe(403);
+
+      const validRes = await guarded(new Request("http://127.0.0.1:3000/api/settings", {
+        headers: { [DESKTOP_TOKEN_HEADER]: "secret-token-value-123456" },
+      }));
+      expect(validRes.status).toBe(200);
+    } finally {
+      if (prev === undefined) delete process.env.SHENGYU_DESKTOP_TOKEN;
+      else process.env.SHENGYU_DESKTOP_TOKEN = prev;
+    }
   });
 });
 
