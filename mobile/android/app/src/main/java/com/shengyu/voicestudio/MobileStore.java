@@ -42,6 +42,13 @@ final class MobileStore extends SQLiteOpenHelper {
         long updatedAt;
     }
 
+    private static MobileStore sharedInstance;
+
+    static synchronized MobileStore getInstance(Context context) {
+        if (sharedInstance == null) sharedInstance = new MobileStore(context.getApplicationContext());
+        return sharedInstance;
+    }
+
     MobileStore(Context context) { super(context, "shengyu-mobile.db", null, 4); }
 
     @Override public void onCreate(SQLiteDatabase db) {
@@ -160,16 +167,16 @@ final class MobileStore extends SQLiteOpenHelper {
             JSONArray projects = root.optJSONArray("projects");
             if (projects != null) for (int i = 0; i < projects.length(); i++) {
                 JSONObject item = projects.getJSONObject(i);
-                String oldId = item.optString("id");
+                String oldId = optStr(item, "id", "");
                 Project draft = new Project();
                 draft.id = uniqueId("projects", oldId);
-                projectIds.put(oldId, draft.id);
-                draft.title = item.optString("title", "第一段声音");
-                draft.script = item.optString("script");
-                draft.defaultMode = item.optString("defaultMode", "preset");
-                draft.voiceId = item.optString("voiceId", item.optString("voiceAssetId"));
-                draft.direction = item.optString("direction");
-                draft.segmentsJson = item.optString("segmentsJson");
+                if (!oldId.isEmpty()) projectIds.put(oldId, draft.id);
+                draft.title = optStr(item, "title", "第一段声音");
+                draft.script = optStr(item, "script", "");
+                draft.defaultMode = optStr(item, "defaultMode", "preset");
+                draft.voiceId = optStr(item, "voiceId", optStr(item, "voiceAssetId", ""));
+                draft.direction = optStr(item, "direction", "");
+                draft.segmentsJson = optStr(item, "segmentsJson", "");
                 draft.updatedAt = item.optLong("updatedAt", System.currentTimeMillis());
                 saveProject(draft);
                 drafts.add(draft);
@@ -180,7 +187,7 @@ final class MobileStore extends SQLiteOpenHelper {
                 if (voice.protectedVoice) continue;
                 String oldId = voice.id;
                 voice.id = uniqueId("voices", oldId);
-                voiceIds.put(oldId, voice.id);
+                if (!oldId.isEmpty()) voiceIds.put(oldId, voice.id);
                 saveVoice(voice);
             }
             JSONArray generations = root.optJSONArray("generations");
@@ -190,7 +197,7 @@ final class MobileStore extends SQLiteOpenHelper {
                 generation.id = uniqueId("generations", oldId);
                 generation.projectId = projectIds.getOrDefault(generation.projectId, "");
                 generation.voiceId = voiceIds.getOrDefault(generation.voiceId, generation.voiceId);
-                if ("completed".equals(generation.status) && !generation.uri.isEmpty()) restoredAudio.put(oldId, generation);
+                if (!oldId.isEmpty() && "completed".equals(generation.status) && !generation.uri.isEmpty()) restoredAudio.put(oldId, generation);
                 addGeneration(generation);
             }
             for (Project draft : drafts) {
@@ -211,9 +218,9 @@ final class MobileStore extends SQLiteOpenHelper {
         for (int i = 0; i < input.length(); i++) {
             JSONObject segment = input.optJSONObject(i);
             if (segment == null) continue;
-            String voice = segment.optString("voiceAssetId");
+            String voice = optStr(segment, "voiceAssetId", "");
             segment.put("voiceAssetId", voiceIds.getOrDefault(voice, voice));
-            Generation generation = audio.get(segment.optString("generationId"));
+            Generation generation = audio.get(optStr(segment, "generationId", ""));
             segment.put("generationId", generation == null ? "" : generation.id);
             segment.put("audioUri", generation == null ? "" : generation.uri);
             segment.remove("audioUrl");
@@ -232,9 +239,15 @@ final class MobileStore extends SQLiteOpenHelper {
     private Project readProject(Cursor c){Project p=new Project();p.id=s(c,"id");p.title=s(c,"title");p.script=s(c,"script");p.defaultMode=s(c,"default_mode");p.voiceId=s(c,"voice_id");p.direction=s(c,"direction");p.segmentsJson=s(c,"segments_json");p.updatedAt=l(c,"updated_at");return p;}
 
     private JSONObject generationJson(Generation g)throws Exception{return new JSONObject().put("id",g.id).put("projectId",g.projectId).put("uri",g.uri).put("fileName",g.fileName).put("text",g.text).put("direction",g.direction).put("voiceId",g.voiceId).put("voiceName",g.voiceName).put("mode",g.mode).put("source",g.source).put("model",g.model).put("format",g.format).put("status",g.status).put("usage",g.usage).put("error",g.error).put("size",g.size).put("elapsedMs",g.elapsedMs).put("durationMs",g.durationMs).put("createdAt",g.createdAt).put("deletedAt",g.deletedAt).put("purgeAt",g.purgeAt);}
-    private Generation generationFromJson(JSONObject o){Generation g=new Generation();g.id=o.optString("id");g.projectId=o.optString("projectId");g.uri=o.optString("uri");g.fileName=o.optString("fileName");g.text=o.optString("text");g.direction=o.optString("direction");g.voiceId=o.optString("voiceId");g.voiceName=o.optString("voiceName");g.mode=o.optString("mode","preset");g.source=o.optString("source","user");g.model=o.optString("model");g.format=o.optString("format","wav");g.status=o.optString("status","completed");g.usage=o.optString("usage");g.error=o.optString("error");g.size=o.optLong("size");g.elapsedMs=o.optLong("elapsedMs");g.durationMs=o.optLong("durationMs");g.createdAt=o.optLong("createdAt",System.currentTimeMillis());g.deletedAt=o.optLong("deletedAt");g.purgeAt=o.optLong("purgeAt");return g;}
+    private static String optStr(JSONObject o, String key, String fallback) {
+        if (o == null || o.isNull(key)) return fallback;
+        String value = o.optString(key, fallback);
+        return value == null ? fallback : value;
+    }
+
+    private Generation generationFromJson(JSONObject o){Generation g=new Generation();g.id=optStr(o,"id","");g.projectId=optStr(o,"projectId","");g.uri=optStr(o,"uri","");g.fileName=optStr(o,"fileName","");g.text=optStr(o,"text","");g.direction=optStr(o,"direction","");g.voiceId=optStr(o,"voiceId","");g.voiceName=optStr(o,"voiceName","");g.mode=optStr(o,"mode","preset");g.source=optStr(o,"source","user");g.model=optStr(o,"model","");String fmt=optStr(o,"format","wav");g.format="mp3".equalsIgnoreCase(fmt)?"mp3":"wav";String st=optStr(o,"status","completed");g.status=("queued".equals(st)||"running".equals(st))?"failed":st;g.usage=optStr(o,"usage","");g.error=optStr(o,"error","");g.size=o.optLong("size");g.elapsedMs=o.optLong("elapsedMs");g.durationMs=o.optLong("durationMs");g.createdAt=o.optLong("createdAt",System.currentTimeMillis());g.deletedAt=o.optLong("deletedAt");g.purgeAt=o.optLong("purgeAt");return g;}
     private JSONObject voiceJson(Voice v)throws Exception{return new JSONObject().put("id",v.id).put("kind",v.kind).put("origin",v.origin).put("name",v.name).put("description",v.description).put("value",v.value).put("sampleUri",v.sampleUri).put("previewUri",v.previewUri).put("language",v.language).put("gender",v.gender).put("tags",v.tags).put("previewText",v.previewText).put("authorized",v.authorized).put("protected",v.protectedVoice).put("favorite",v.favorite).put("createdAt",v.createdAt);}
-    private Voice voiceFromJson(JSONObject o){Voice v=new Voice();v.id=o.optString("id");v.kind=o.optString("kind","design");v.origin=o.optString("origin","user");v.name=o.optString("name");v.description=o.optString("description");v.value=o.optString("value");v.sampleUri=o.optString("sampleUri");v.previewUri=o.optString("previewUri");v.language=o.optString("language","zh");v.gender=o.optString("gender","neutral");v.tags=o.optString("tags");v.previewText=o.optString("previewText");v.authorized=o.optBoolean("authorized");v.protectedVoice=o.optBoolean("protected");v.favorite=o.optBoolean("favorite");v.createdAt=o.optLong("createdAt",System.currentTimeMillis());return v;}
+    private Voice voiceFromJson(JSONObject o){Voice v=new Voice();v.id=optStr(o,"id","");v.kind=optStr(o,"kind","design");v.origin=optStr(o,"origin","user");v.name=optStr(o,"name","");v.description=optStr(o,"description","");v.value=optStr(o,"value","");v.sampleUri=optStr(o,"sampleUri","");v.previewUri=optStr(o,"previewUri","");v.language=optStr(o,"language","zh");v.gender=optStr(o,"gender","neutral");v.tags=optStr(o,"tags","");v.previewText=optStr(o,"previewText","");v.authorized=o.optBoolean("authorized");v.protectedVoice=o.optBoolean("protected");v.favorite=o.optBoolean("favorite");v.createdAt=o.optLong("createdAt",System.currentTimeMillis());return v;}
     private static String s(Cursor c,String column){int i=c.getColumnIndex(column);if(i<0||c.isNull(i))return"";return c.getString(i);}
     private static long l(Cursor c,String column){int i=c.getColumnIndex(column);return i<0||c.isNull(i)?0:c.getLong(i);}
 }

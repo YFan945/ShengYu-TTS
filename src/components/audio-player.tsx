@@ -196,6 +196,9 @@ export function AudioPlayer({ src, compact = false, label }: { src: string; comp
           draggingRef.current = false;
           if (e.currentTarget.hasPointerCapture(e.pointerId)) e.currentTarget.releasePointerCapture(e.pointerId);
         }}
+        onPointerCancel={() => {
+          draggingRef.current = false;
+        }}
         onKeyDown={(e) => {
           const audio = audioRef.current;
           if (!audio || !duration) return;

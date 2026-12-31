@@ -12,6 +12,7 @@ mkdirSync(join(dataDir, "audio"), { recursive: true });
 mkdirSync(join(dataDir, "voices"), { recursive: true });
 
 const sqlite = new Database(join(dataDir, "mimo-studio.db"));
+sqlite.pragma("busy_timeout = 5000");
 sqlite.pragma("journal_mode = WAL");
 sqlite.pragma("foreign_keys = ON");
 sqlite.exec(`

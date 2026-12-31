@@ -60,7 +60,7 @@ import java.security.KeyStore;
 import java.security.MessageDigest;
 import java.text.SimpleDateFormat;
 import java.util.Date;
-import java.util.IdentityHashMap;
+import java.util.WeakHashMap;
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -103,7 +103,10 @@ public class MainActivity extends Activity {
         int pauseMs = 300;
     }
 
-    private final ExecutorService executor = Executors.newSingleThreadExecutor();
+    private final ExecutorService executor = Executors.newFixedThreadPool(3);
+    private final Object streamLock = new Object();
+    private final java.util.concurrent.atomic.AtomicLong streamSessionId = new java.util.concurrent.atomic.AtomicLong(0);
+    private volatile boolean activityDestroyed;
     private SecurePreferences securePreferences;
     private MobileStore mobileStore;
     private EditText apiKeyInput;
@@ -156,11 +159,15 @@ public class MainActivity extends Activity {
     private ScrollView studioScroll;
     private Uri cloneSampleUri;
     private Uri currentAudioUri;
+    private String currentAudioFormat = "wav";
+    private boolean pauseSpinnerInitialized;
+    private boolean updatingPauseSpinner;
     private Uri pendingDownloadUri;
     private String pendingDownloadFormat="wav";
     private MediaPlayer player;
+    private boolean playerPrepared;
     private volatile HttpURLConnection activeStreamConnection;
-    private AudioTrack streamTrack;
+    private volatile AudioTrack streamTrack;
     private volatile boolean streamingActive;
     private WavRecorder wavRecorder;
     private List<VoiceCatalog.VoiceOption> allVoiceOptions = new ArrayList<>();
@@ -262,9 +269,9 @@ public class MainActivity extends Activity {
     // 页面切换
     private View currentPage;
     private Button currentNavButton;
-    private final Map<TextView, Float> baseTextSizes = new IdentityHashMap<>();
-    private final Map<TextView,Integer> baseTextColors=new IdentityHashMap<>();
-    private final Map<View,Integer> baseBackgroundTints=new IdentityHashMap<>();
+    private final Map<TextView, Float> baseTextSizes = new WeakHashMap<>();
+    private final Map<TextView,Integer> baseTextColors=new WeakHashMap<>();
+    private final Map<View,Integer> baseBackgroundTints=new WeakHashMap<>();
 
     // 页面状态保存
     private int studioScrollY = 0;
@@ -302,7 +309,7 @@ public class MainActivity extends Activity {
         setContentView(R.layout.activity_main);
         applySystemBarInsets();
         securePreferences = new SecurePreferences(getSharedPreferences("shengyu_secure", MODE_PRIVATE));
-        mobileStore = new MobileStore(this);
+        mobileStore = MobileStore.getInstance(this);
         pendingFontSize=getPreferencesStore().getString("font_size","standard");
         pendingTheme=getPreferencesStore().getString("theme","iris");
         pendingAppearance=getPreferencesStore().getString("appearance","auto");
@@ -326,7 +333,10 @@ public class MainActivity extends Activity {
         if(android.os.Build.VERSION.SDK_INT>=30){
             getWindow().setDecorFitsSystemWindows(false);
             if(android.os.Build.VERSION.SDK_INT>=35)getWindow().setNavigationBarContrastEnforced(false);
-            getWindow().getInsetsController().setSystemBarsAppearance(dark?0:android.view.WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS|android.view.WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS,android.view.WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS|android.view.WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS);
+            android.view.WindowInsetsController insetsController = getWindow().getInsetsController();
+            if (insetsController != null) {
+                insetsController.setSystemBarsAppearance(dark?0:android.view.WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS|android.view.WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS,android.view.WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS|android.view.WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS);
+            }
             root.setOnApplyWindowInsetsListener((view,insets)->{android.graphics.Insets bars=insets.getInsets(android.view.WindowInsets.Type.systemBars());android.graphics.Insets ime=insets.getInsets(android.view.WindowInsets.Type.ime());view.setPadding(bars.left,bars.top,bars.right,Math.max(bars.bottom,ime.bottom));return insets;});
         }else{
             getWindow().getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_LAYOUT_STABLE|View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN|View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION|(dark?0:View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR));
@@ -525,7 +535,7 @@ public class MainActivity extends Activity {
         previewCloneButton.setOnClickListener(view -> previewClone());
         saveCloneButton.setOnClickListener(view -> saveCloneVoice());
         playButton.setOnClickListener(view -> togglePlayback());
-        shareButton.setOnClickListener(view -> {if(currentAudioUri!=null)requestDownload(currentAudioUri,formatSpinner.getSelectedItemPosition()==1?"mp3":"wav",null);});
+        shareButton.setOnClickListener(view -> {if(currentAudioUri!=null)requestDownload(currentAudioUri,currentAudioFormat,null);});
         
         // 设置页面按钮
         openWorkspaceButton.setOnClickListener(view -> openWorkspaceFolder());
@@ -573,9 +583,12 @@ public class MainActivity extends Activity {
             updateScriptModeVisibility();
         });
         segmentsPauseSpinner.setAdapter(new ArrayAdapter<>(this,android.R.layout.simple_spinner_dropdown_item,new String[]{"段间停顿：无停顿","段间停顿：200 ms","段间停顿：300 ms","段间停顿：500 ms","段间停顿：800 ms","段间停顿：1200 ms"}));
+        updatingPauseSpinner = true;
         segmentsPauseSpinner.setSelection(2);
         segmentsPauseSpinner.setOnItemSelectedListener(new android.widget.AdapterView.OnItemSelectedListener(){
             @Override public void onItemSelected(android.widget.AdapterView<?> parent,View view,int position,long id){
+                if(!pauseSpinnerInitialized){pauseSpinnerInitialized=true;updatingPauseSpinner=false;return;}
+                if(updatingPauseSpinner){updatingPauseSpinner=false;return;}
                 if(position>=0&&position<PAUSE_OPTIONS.length){
                     defaultSegmentPauseMs=PAUSE_OPTIONS[position];
                     for(ScriptSegment seg:scriptSegments)seg.pauseMs=defaultSegmentPauseMs;
@@ -632,15 +645,17 @@ public class MainActivity extends Activity {
         playerBarClose.setOnClickListener(view -> releasePlayer());
         playerBarSeekbar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
             @Override public void onProgressChanged(SeekBar seekBar, int progress, boolean fromUser) {
-                if (fromUser && player != null) {
-                    int dur = Math.max(1, player.getDuration());
-                    playerBarTime.setText(formatClock(progress) + " / " + formatClock(dur));
+                if (fromUser && player != null && playerPrepared) {
+                    try {
+                        int dur = Math.max(1, player.getDuration());
+                        playerBarTime.setText(formatClock(progress) + " / " + formatClock(dur));
+                    } catch (Exception ignored) {}
                 }
             }
             @Override public void onStartTrackingTouch(SeekBar seekBar) { seekingPlayerBar = true; }
             @Override public void onStopTrackingTouch(SeekBar seekBar) {
                 seekingPlayerBar = false;
-                if (player != null) {
+                if (player != null && playerPrepared) {
                     try { player.seekTo(seekBar.getProgress()); } catch (Exception ignored) {}
                 }
             }
@@ -758,8 +773,8 @@ public class MainActivity extends Activity {
             themeGroup.check(R.id.theme_iris);
             updatingSettingsControls = false;
             pendingAppearance="auto";pendingFontSize="standard";pendingTheme="iris";
+            getPreferencesStore().edit().putString("appearance","auto").putString("font_size","standard").putString("theme","iris").putBoolean("reopen_settings_page",appearanceChanged).apply();
             if (appearanceChanged) {
-                getPreferencesStore().edit().putString("appearance","auto").putString("font_size","standard").putString("theme","iris").putBoolean("reopen_settings_page",true).apply();
                 recreate();
                 return;
             }
@@ -834,17 +849,28 @@ public class MainActivity extends Activity {
                 for (int i = 0; i < arr.length(); i++) {
                     JSONObject o = arr.getJSONObject(i);
                     ScriptSegment s = new ScriptSegment();
-                    s.id = o.optString("id", java.util.UUID.randomUUID().toString());
-                    s.voiceAssetId = o.optString("voiceAssetId");
-                    s.role = o.optString("role");
-                    s.direction = o.optString("direction");
-                    s.text = o.optString("text");
+                    s.id = optNonNull(o, "id", java.util.UUID.randomUUID().toString());
+                    s.voiceAssetId = optNonNull(o, "voiceAssetId", "");
+                    s.role = optNonNull(o, "role", "");
+                    s.direction = optNonNull(o, "direction", "");
+                    s.text = optNonNull(o, "text", "");
                     s.pauseMs = o.optInt("pauseMs", defaultSegmentPauseMs);
-                    s.generationId = o.optString("generationId");
-                    s.audioUri = o.optString("audioUri");
+                    s.generationId = optNonNull(o, "generationId", "");
+                    s.audioUri = optNonNull(o, "audioUri", "");
                     scriptSegments.add(s);
                 }
             } catch (Exception ignored) {}
+        }
+        if (!scriptSegments.isEmpty()) {
+            defaultSegmentPauseMs = scriptSegments.get(0).pauseMs;
+            int pauseIdx = 2;
+            for (int i = 0; i < PAUSE_OPTIONS.length; i++) {
+                if (PAUSE_OPTIONS[i] == defaultSegmentPauseMs) { pauseIdx = i; break; }
+            }
+            if (segmentsPauseSpinner != null && segmentsPauseSpinner.getSelectedItemPosition() != pauseIdx) {
+                updatingPauseSpinner = true;
+                segmentsPauseSpinner.setSelection(pauseIdx);
+            }
         }
         if ("design".equals(currentProject.defaultMode)) modeGroup.check(R.id.mode_design);
         else if ("clone".equals(currentProject.defaultMode)) modeGroup.check(R.id.mode_clone);
@@ -928,15 +954,17 @@ public class MainActivity extends Activity {
         if(pendingProjectSave!=null)handler.removeCallbacks(pendingProjectSave);
         pendingProjectSave=()->{
             pendingProjectSave = null;
+            String previousTitle = currentProject.title;
             currentProject.title=projectTitleInput.getText().toString().trim();
             if(currentProject.title.isEmpty())currentProject.title="第一段声音";
             currentProject.script=textInput.getText().toString();
             currentProject.voiceId=selectedVoiceOption!=null?selectedVoiceOption.id:"";
             currentProject.direction=directionInput.getText().toString();
             currentProject.segmentsJson=serializeSegments();
-            currentProject.defaultMode="preset";
+            currentProject.defaultMode=modeName(modeGroup.getCheckedRadioButtonId());
             currentProject.updatedAt=System.currentTimeMillis();
             mobileStore.saveProject(currentProject);
+            if(!currentProject.title.equals(previousTitle))refreshProjectSpinner();
             if(progressBar.getVisibility()!=View.VISIBLE)setStatus("草稿已保存 "+new SimpleDateFormat("HH:mm",Locale.getDefault()).format(new Date()),false);
         };
         handler.postDelayed(pendingProjectSave,700);
@@ -1223,7 +1251,8 @@ public class MainActivity extends Activity {
                 seg.id = java.util.UUID.randomUUID().toString();
                 seg.role = role;
                 seg.voiceAssetId = (def != null && !def.voiceId.isEmpty()) ? def.voiceId : fallbackVoiceId;
-                seg.direction = !inlineDir.isEmpty() ? inlineDir : (def != null && !def.direction.isEmpty() ? def.direction : fallbackDirection);
+                String baseDir = (def != null && !def.direction.isEmpty()) ? def.direction : fallbackDirection;
+                seg.direction = combineDirections(baseDir, inlineDir);
                 seg.text = content;
                 seg.pauseMs = parsedPauseMs;
                 out.add(seg);
@@ -1259,8 +1288,17 @@ public class MainActivity extends Activity {
         Map<String, String> voiceNames = new java.util.HashMap<>();
         for (VoiceCatalog.VoiceOption v : voices) voiceNames.put(v.id, v.name);
         Map<String, ScriptSegment> roleDefaults = new java.util.LinkedHashMap<>();
+        Map<String, List<String>> roleDirectionsMap = new java.util.LinkedHashMap<>();
         for (ScriptSegment seg : scriptSegments) {
-            if (!seg.role.isEmpty()) roleDefaults.putIfAbsent(seg.role, seg);
+            if (!seg.role.isEmpty()) {
+                String r = normalizeRoleName(seg.role);
+                roleDefaults.putIfAbsent(r, seg);
+                roleDirectionsMap.computeIfAbsent(r, k -> new ArrayList<>()).add(seg.direction);
+            }
+        }
+        Map<String, String> roleBaseDirs = new java.util.LinkedHashMap<>();
+        for (Map.Entry<String, List<String>> e : roleDirectionsMap.entrySet()) {
+            roleBaseDirs.put(e.getKey(), inferRoleBaseDirection(e.getValue()));
         }
         StringBuilder sb = new StringBuilder();
         sb.append("---\n");
@@ -1269,20 +1307,22 @@ public class MainActivity extends Activity {
             sb.append("voices:\n");
             for (Map.Entry<String, ScriptSegment> entry : roleDefaults.entrySet()) {
                 ScriptSegment s = entry.getValue();
+                String baseDir = roleBaseDirs.getOrDefault(entry.getKey(), "");
                 sb.append("  ").append(entry.getKey()).append(":\n");
                 sb.append("    voice: ").append(voiceNames.getOrDefault(s.voiceAssetId, s.voiceAssetId)).append("\n");
-                if (!s.direction.trim().isEmpty()) {
-                    sb.append("    direction: ").append(s.direction.trim()).append("\n");
+                if (!baseDir.isEmpty()) {
+                    sb.append("    direction: ").append(baseDir).append("\n");
                 }
             }
         }
         sb.append("---\n\n");
         for (ScriptSegment seg : scriptSegments) {
-            String role = seg.role.isEmpty() ? "旁白" : seg.role;
-            ScriptSegment def = roleDefaults.get(role);
-            boolean dirOverridden = def != null && !seg.direction.trim().isEmpty() && !seg.direction.trim().equals(def.direction.trim());
+            String role = normalizeRoleName(seg.role);
+            String baseDir = roleBaseDirs.getOrDefault(role, "");
+            String localCue = extractLocalDirection(seg.direction, baseDir);
             sb.append(role);
-            if (dirOverridden) sb.append("（").append(seg.direction.trim()).append("）");
+            if (!localCue.isEmpty()) sb.append("（").append(localCue).append("）");
+            else if (!seg.direction.trim().isEmpty() && !seg.direction.trim().equals(baseDir)) sb.append("（").append(seg.direction.trim()).append("）");
             sb.append("：").append(seg.text.trim()).append("\n");
         }
         android.content.ClipboardManager clipboard = (android.content.ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
@@ -1351,7 +1391,12 @@ public class MainActivity extends Activity {
         for (int i = 0; i < voices.size(); i++) if (voices.get(i).id.equals(template.voiceAssetId)) voice.setSelection(i);
         EditText direction = new EditText(this);
         direction.setHint("角色导演指令");
-        direction.setText(template.direction);
+        List<String> roleDirections = new ArrayList<>();
+        for (ScriptSegment segment : scriptSegments) {
+            if (normalizeRoleName(template.role).equals(normalizeRoleName(segment.role))) roleDirections.add(segment.direction);
+        }
+        String prevBase = inferRoleBaseDirection(roleDirections);
+        direction.setText(prevBase);
         editor.addView(voice);
         editor.addView(direction);
         new AlertDialog.Builder(this).setTitle(template.role + " · 角色模板").setView(editor)
@@ -1359,18 +1404,72 @@ public class MainActivity extends Activity {
                 int index = voice.getSelectedItemPosition();
                 if (index < 0) return;
                 String voiceId = voices.get(index).id;
-                String instruction = direction.getText().toString();
+                String instruction = direction.getText().toString().trim();
+                String targetRole = normalizeRoleName(template.role);
+                String cleanPrevBase = prevBase.trim().replaceAll("[，,。；;]+$", "");
                 for (ScriptSegment segment : scriptSegments) {
-                    if (template.role.equals(segment.role) &&
-                        (!voiceId.equals(segment.voiceAssetId) || !instruction.equals(segment.direction))) {
+                    if (!targetRole.equals(normalizeRoleName(segment.role))) continue;
+                    String localSuffix = extractLocalDirection(segment.direction, prevBase);
+                    String nextDirection = (!localSuffix.isEmpty() && (cleanPrevBase.isEmpty() || segment.direction.trim().startsWith(cleanPrevBase)))
+                        ? combineDirections(instruction, localSuffix)
+                        : instruction;
+                    if (!voiceId.equals(segment.voiceAssetId) || !nextDirection.equals(segment.direction)) {
                         segment.voiceAssetId = voiceId;
-                        segment.direction = instruction;
+                        segment.direction = nextDirection;
                         invalidateSegment(segment);
                     }
                 }
                 renderScriptSegments();
                 scheduleProjectSave();
             }).show();
+    }
+
+    private static String normalizeRoleName(String value) {
+        if (value == null) return "旁白";
+        String trimmed = value.trim();
+        return trimmed.isEmpty() ? "旁白" : trimmed;
+    }
+
+    private static String combineDirections(String baseDirection, String inlineDirection) {
+        String base = baseDirection == null ? "" : baseDirection.trim().replaceAll("[，,。；;]+$", "");
+        String inline = inlineDirection == null ? "" : inlineDirection.trim().replaceAll("^[，,。；;]+", "");
+        if (!base.isEmpty() && !inline.isEmpty()) return base.contains(inline) ? base : base + "，" + inline;
+        return !base.isEmpty() ? base : inline;
+    }
+
+    private static String extractLocalDirection(String fullDirection, String baseDirection) {
+        String full = fullDirection == null ? "" : fullDirection.trim();
+        String base = baseDirection == null ? "" : baseDirection.trim().replaceAll("[，,。；;]+$", "");
+        if (base.isEmpty()) return full;
+        if (full.equals(base)) return "";
+        if (full.startsWith(base)) return full.substring(base.length()).replaceAll("^[，,。；;\\s]+", "").trim();
+        return "";
+    }
+
+    private static String inferRoleBaseDirection(List<String> directions) {
+        List<String> list = new ArrayList<>();
+        for (String d : directions) {
+            String trimmed = d == null ? "" : d.trim();
+            if (!trimmed.isEmpty()) list.add(trimmed);
+        }
+        if (list.isEmpty()) return "";
+        if (list.size() == 1) return list.get(0);
+        String prefix = list.get(0);
+        for (int i = 1; i < list.size(); i++) {
+            String next = list.get(i);
+            int k = 0;
+            while (k < prefix.length() && k < next.length() && prefix.charAt(k) == next.charAt(k)) k++;
+            prefix = prefix.substring(0, k);
+            if (prefix.isEmpty()) return "";
+        }
+        String trimmedPrefix = prefix.replaceAll("[，,。；;\\s]+$", "").trim();
+        if (trimmedPrefix.isEmpty()) return "";
+        for (String d : list) {
+            if (!d.equals(trimmedPrefix) && !d.startsWith(trimmedPrefix + "，") && !d.startsWith(trimmedPrefix + ",")) {
+                return "";
+            }
+        }
+        return trimmedPrefix;
     }
 
     private void invalidateSegment(ScriptSegment segment) {
@@ -1422,11 +1521,18 @@ public class MainActivity extends Activity {
         // Role Cast Bar (single source of truth per role, zero repetition)
         Map<String, ScriptSegment> roleDefaults = new java.util.LinkedHashMap<>();
         Map<String, Integer> roleCounts = new java.util.LinkedHashMap<>();
+        Map<String, List<String>> roleDirectionsMap = new java.util.LinkedHashMap<>();
         for (ScriptSegment segment : scriptSegments) {
             if (!segment.role.isEmpty()) {
-                roleDefaults.putIfAbsent(segment.role, segment);
-                roleCounts.put(segment.role, roleCounts.getOrDefault(segment.role, 0) + 1);
+                String r = normalizeRoleName(segment.role);
+                roleDefaults.putIfAbsent(r, segment);
+                roleCounts.put(r, roleCounts.getOrDefault(r, 0) + 1);
+                roleDirectionsMap.computeIfAbsent(r, k -> new ArrayList<>()).add(segment.direction);
             }
+        }
+        Map<String, String> roleBaseDirs = new java.util.LinkedHashMap<>();
+        for (Map.Entry<String, List<String>> e : roleDirectionsMap.entrySet()) {
+            roleBaseDirs.put(e.getKey(), inferRoleBaseDirection(e.getValue()));
         }
         float d = getResources().getDisplayMetrics().density;
         if (segmentsCastContainer != null && !roleDefaults.isEmpty()) {
@@ -1437,7 +1543,9 @@ public class MainActivity extends Activity {
             castTitle.setPadding(0, 0, 0, (int) (6 * d));
             segmentsCastContainer.addView(castTitle);
             for (Map.Entry<String, ScriptSegment> entry : roleDefaults.entrySet()) {
+                String roleKey = entry.getKey();
                 ScriptSegment tpl = entry.getValue();
+                String baseDir = roleBaseDirs.getOrDefault(roleKey, "");
                 LinearLayout castRow = new LinearLayout(this);
                 castRow.setOrientation(LinearLayout.VERTICAL);
                 castRow.setBackground(roundedSurface(getColor(R.color.surface_muted), getColor(R.color.border), 11));
@@ -1448,13 +1556,13 @@ public class MainActivity extends Activity {
                 castRow.setLayoutParams(clp);
                 TextView castHead = new TextView(this);
                 String vName = voiceNameMap.getOrDefault(tpl.voiceAssetId, "未选音色");
-                castHead.setText(tpl.role + "  (" + roleCounts.get(tpl.role) + " 段)  ·  " + vName);
+                castHead.setText(roleKey + "  (" + roleCounts.get(roleKey) + " 段)  ·  " + vName);
                 castHead.setTextColor(themePrimaryColor());
                 castHead.setTextSize(13);
                 castHead.setTypeface(null, android.graphics.Typeface.BOLD);
                 castRow.addView(castHead);
                 TextView castDir = new TextView(this);
-                castDir.setText(tpl.direction.trim().isEmpty() ? "点击配置角色音色与默认导演提示词" : "导演：" + tpl.direction.trim());
+                castDir.setText(baseDir.isEmpty() ? "点击配置角色音色与默认导演提示词" : "导演：" + baseDir);
                 castDir.setTextColor(getColor(R.color.muted));
                 castDir.setTextSize(11);
                 castRow.addView(castDir);
@@ -1513,6 +1621,15 @@ public class MainActivity extends Activity {
             header.addView(tune); header.addView(up); header.addView(down); header.addView(del);
             card.addView(header);
 
+            final Button genBtn = new Button(this);
+            final Button playBtn = new Button(this);
+            final Runnable onSegmentInvalidated = () -> {
+                invalidateSegment(seg);
+                genBtn.setText("生成本段");
+                playBtn.setVisibility(View.GONE);
+                if (segmentsMergeButton != null) segmentsMergeButton.setEnabled(false);
+                if (segmentsGenerateAllButton != null) segmentsGenerateAllButton.setEnabled(!locked);
+            };
             if (isExpanded) {
                 LinearLayout overrideBox = new LinearLayout(this);
                 overrideBox.setOrientation(LinearLayout.VERTICAL);
@@ -1535,7 +1652,7 @@ public class MainActivity extends Activity {
                 voicePick.setOnItemSelectedListener(new android.widget.AdapterView.OnItemSelectedListener() {
                     @Override public void onItemSelected(android.widget.AdapterView<?> p, View v, int i, long id) {
                         if (!locked && i > 0 && i <= voices.size() && !voices.get(i - 1).id.equals(seg.voiceAssetId)) {
-                            seg.voiceAssetId = voices.get(i - 1).id; invalidateSegment(seg); scheduleProjectSave();
+                            seg.voiceAssetId = voices.get(i - 1).id; onSegmentInvalidated.run(); scheduleProjectSave();
                         }
                     }
                     @Override public void onNothingSelected(android.widget.AdapterView<?> p) {}
@@ -1549,7 +1666,7 @@ public class MainActivity extends Activity {
                 dirInput.setTextSize(12);
                 dirInput.addTextChangedListener(simpleWatcher(() -> {
                     String val = dirInput.getText().toString();
-                    if (!val.equals(seg.direction)) { seg.direction = val; invalidateSegment(seg); scheduleProjectSave(); }
+                    if (!val.equals(seg.direction)) { seg.direction = val; onSegmentInvalidated.run(); scheduleProjectSave(); }
                 }));
                 overrideBox.addView(dirInput, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
                 card.addView(overrideBox);
@@ -1563,25 +1680,22 @@ public class MainActivity extends Activity {
             bodyInput.setTextSize(13);
             bodyInput.addTextChangedListener(simpleWatcher(() -> {
                 String val = bodyInput.getText().toString();
-                if (!val.equals(seg.text)) { seg.text = val; invalidateSegment(seg); scheduleProjectSave(); }
+                if (!val.equals(seg.text)) { seg.text = val; onSegmentInvalidated.run(); scheduleProjectSave(); }
             }));
             card.addView(bodyInput, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
 
             LinearLayout foot = new LinearLayout(this);
             foot.setOrientation(LinearLayout.HORIZONTAL);
-            Button genBtn = new Button(this);
             genBtn.setText(seg.audioUri.isEmpty() ? "生成本段" : "重新生成");
             genBtn.setAllCaps(false);
             genBtn.setEnabled(!locked);
             genBtn.setOnClickListener(v -> generateSegmentAsync(seg, null));
             foot.addView(genBtn, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
-            if (!seg.audioUri.isEmpty()) {
-                Button playBtn = new Button(this);
-                playBtn.setText("试听本段");
-                playBtn.setAllCaps(false);
-                playBtn.setOnClickListener(v -> startPlayback(Uri.parse(seg.audioUri)));
-                foot.addView(playBtn, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
-            }
+            playBtn.setText("试听本段");
+            playBtn.setAllCaps(false);
+            playBtn.setVisibility(seg.audioUri.isEmpty() ? View.GONE : View.VISIBLE);
+            playBtn.setOnClickListener(v -> { if (!seg.audioUri.isEmpty()) startPlayback(Uri.parse(seg.audioUri)); });
+            foot.addView(playBtn, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
             if (!seg.error.isEmpty()) {
                 TextView error = new TextView(this);
                 error.setText(seg.error);
@@ -1605,11 +1719,11 @@ public class MainActivity extends Activity {
             seg.error = "请为该段选择音色并填写文本";
             renderScriptSegments();
             setStatus(seg.error, true);
-            if (onDone != null) onDone.run();
+            if (onDone != null) handler.post(onDone);
             return;
         }
         final String key, base;
-        try { key = saveSettings(); base = normalizeBaseUrl(); } catch (Exception e) { seg.error = errorMessage(e); renderScriptSegments(); setStatus(seg.error, true); if (onDone != null) onDone.run(); return; }
+        try { key = saveSettings(); base = normalizeBaseUrl(); } catch (Exception e) { seg.error = errorMessage(e); renderScriptSegments(); setStatus(seg.error, true); if (onDone != null) handler.post(onDone); return; }
         final long startedAt = System.currentTimeMillis();
         final String projectId = currentProject == null ? "" : currentProject.id;
         segmentTaskActive = true;
@@ -1642,8 +1756,8 @@ public class MainActivity extends Activity {
                 rec.elapsedMs = System.currentTimeMillis() - startedAt;
                 rec.durationMs = audioDuration(saved);
                 rec.createdAt = startedAt;
-                mobileStore.addGeneration(rec);
-                runOnUiThread(() -> {
+                safeAddGeneration(rec);
+                runIfAlive(() -> {
                     segmentTaskActive = false;
                     seg.generationId = rec.id;
                     seg.audioUri = saved.toString();
@@ -1656,7 +1770,7 @@ public class MainActivity extends Activity {
                     if (onDone != null) onDone.run();
                 });
             } catch (Exception error) {
-                runOnUiThread(() -> {
+                runIfAlive(() -> {
                     segmentTaskActive = false;
                     seg.error = errorMessage(error);
                     renderScriptSegments();
@@ -1681,6 +1795,10 @@ public class MainActivity extends Activity {
     }
 
     private void runSegmentQueue(List<ScriptSegment> queue, int index) {
+        if (activityDestroyed) {
+            segmentBatchActive = false;
+            return;
+        }
         if (index >= queue.size() || stopSegmentBatch) {
             int failed = 0;
             for (int i = 0; i < index; i++) if (!queue.get(i).error.isEmpty()) failed++;
@@ -1717,18 +1835,22 @@ public class MainActivity extends Activity {
                 long inputBytes = 0;
                 for (int index = 0; index < ready.size(); index++) {
                     ScriptSegment seg = ready.get(index);
+                    long remainingBudget = WavMerger.MAX_MERGED_AUDIO_BYTES - inputBytes;
+                    if (remainingBudget <= 0) throw new IOException("所选音频超过 160 MB，请分批导出。");
                     byte[] bytes;
-                    try { bytes = readRawUri(Uri.parse(seg.audioUri)); }
-                    catch (Exception error) { throw new IOException("第 " + (index + 1) + " 段音频文件已缺失，请重新生成该段。", error); }
+                    try { bytes = readRawUri(Uri.parse(seg.audioUri), remainingBudget); }
+                    catch (IOException error) {
+                        if (error.getMessage() != null && error.getMessage().contains("160 MB")) throw error;
+                        throw new IOException("第 " + (index + 1) + " 段音频文件已缺失，请重新生成该段。", error);
+                    } catch (Exception error) { throw new IOException("第 " + (index + 1) + " 段音频文件已缺失，请重新生成该段。", error); }
                     inputBytes += bytes.length;
-                    if (inputBytes > WavMerger.MAX_MERGED_AUDIO_BYTES) throw new IOException("所选音频超过 160 MB，请分批导出。");
                     parts.add(new WavMerger.SegmentBytes(bytes, seg.pauseMs));
                     texts.add(seg.text.trim());
                 }
                 WavMerger.Result mixed = WavMerger.merge(parts, 24000);
                 if ("srt".equals(format)) {
                     byte[] subtitles = mixed.subtitles(texts);
-                    runOnUiThread(() -> {
+                    runIfAlive(() -> {
                         segmentTaskActive = false;
                         setBusy(false, null);
                         renderScriptSegments();
@@ -1762,9 +1884,9 @@ public class MainActivity extends Activity {
                 rec.elapsedMs = System.currentTimeMillis() - startedAt;
                 rec.durationMs = (mixed.wav.length - 44L) * 1000 / 48000;
                 rec.createdAt = startedAt;
-                mobileStore.addGeneration(rec);
-                currentAudioUri = saved;
-                runOnUiThread(() -> {
+                safeAddGeneration(rec);
+                runIfAlive(() -> {
+                    currentAudioUri = saved;
                     segmentTaskActive = false;
                     setBusy(false, null);
                     renderScriptSegments();
@@ -1774,16 +1896,20 @@ public class MainActivity extends Activity {
                     loadRecentVersions();
                 });
             } catch (Exception error) {
-                runOnUiThread(() -> { segmentTaskActive = false; setBusy(false, null); renderScriptSegments(); setStatus(errorMessage(error), true); });
+                runIfAlive(() -> { segmentTaskActive = false; setBusy(false, null); renderScriptSegments(); setStatus(errorMessage(error), true); });
             }
         });
     }
 
-    private byte[] readRawUri(Uri uri) throws IOException {
+    private byte[] readRawUri(Uri uri, long maxBytes) throws IOException {
         try (InputStream in = getContentResolver().openInputStream(uri); ByteArrayOutputStream out = new ByteArrayOutputStream()) {
             if (in == null) throw new IOException("无法读取分段音频文件。");
-            byte[] buf = new byte[8192]; int r;
-            while ((r = in.read(buf)) >= 0) out.write(buf, 0, r);
+            byte[] buf = new byte[8192]; int r; long total = 0;
+            while ((r = in.read(buf)) >= 0) {
+                total += r;
+                if (total > maxBytes) throw new IOException("所选音频超过 160 MB，请分批导出。");
+                out.write(buf, 0, r);
+            }
             return out.toByteArray();
         }
     }
@@ -1845,12 +1971,32 @@ public class MainActivity extends Activity {
     private String genderValue(String value){String v=value.toLowerCase(Locale.ROOT);return v.contains("女")||v.contains("female")?"female":v.contains("男")||v.contains("male")?"male":"neutral";}
 
     private void saveCloneVoice(){
-        String name=cloneNameInput.getText().toString().trim();if(cloneSampleUri==null||name.isEmpty()||!consentCheck.isChecked()){Toast.makeText(this,"请准备样本、填写名称并确认授权",Toast.LENGTH_SHORT).show();return;}
-        try{
-            String fingerprint=sampleFingerprint(cloneSampleUri,name,cloneNoteInput.getText().toString().trim(),clonePreviewTextInput.getText().toString().trim());for(MobileStore.Voice existing:mobileStore.listVoices())if("clone".equals(existing.kind)&&fingerprint.equals(existing.value)){Toast.makeText(this,"相同的声音样本、内容和提示词已经保存，无需重复创建。",Toast.LENGTH_LONG).show();return;}Uri privateUri=copyUriToPrivate(cloneSampleUri,"voices",name);
-            String customTags = cloneTagsInput != null ? normalizeTagCsv(cloneTagsInput.getText().toString()) : "";
-            MobileStore.Voice voice=new MobileStore.Voice();voice.id="clone:"+java.util.UUID.randomUUID();voice.kind="clone";voice.origin="user";voice.name=name;voice.description=cloneNoteInput.getText().toString().trim();voice.value=fingerprint;voice.sampleUri=privateUri.toString();voice.language="zh";voice.gender="neutral";voice.tags=customTags;voice.previewText=clonePreviewTextInput.getText().toString().trim();voice.authorized=true;voice.createdAt=System.currentTimeMillis();mobileStore.saveVoice(voice);refreshStudioVoices(voice.id);cloneSampleUri=null;cloneNameInput.setText("");cloneNoteInput.setText("");if(cloneTagsInput!=null)cloneTagsInput.setText("");clonePreviewTextInput.setText(VoiceCatalog.CN_PREVIEW);consentCheck.setChecked(false);sampleName.setText(R.string.no_sample);updateCloneActions();Toast.makeText(this,"克隆音色已成功保存到音色库。",Toast.LENGTH_SHORT).show();
-        }catch(Exception error){Toast.makeText(this,errorMessage(error),Toast.LENGTH_LONG).show();}
+        final String name=cloneNameInput.getText().toString().trim();
+        final Uri sampleUri=cloneSampleUri;
+        if(sampleUri==null||name.isEmpty()||!consentCheck.isChecked()){Toast.makeText(this,"请准备样本、填写名称并确认授权",Toast.LENGTH_SHORT).show();return;}
+        final String note=cloneNoteInput.getText().toString().trim();
+        final String previewText=clonePreviewTextInput.getText().toString().trim();
+        final String customTags=cloneTagsInput!=null?normalizeTagCsv(cloneTagsInput.getText().toString()):"";
+        saveCloneButton.setEnabled(false);
+        setStatus("正在校验并保存克隆音色…",false);
+        executor.execute(()->{
+            try{
+                String fingerprint=sampleFingerprint(sampleUri,name,note,previewText);
+                for(MobileStore.Voice existing:mobileStore.listVoices())if("clone".equals(existing.kind)&&fingerprint.equals(existing.value)){
+                    runIfAlive(()->{saveCloneButton.setEnabled(true);Toast.makeText(this,"相同的声音样本、内容和提示词已经保存，无需重复创建。",Toast.LENGTH_LONG).show();setStatus("该克隆音色已存在。",false);});
+                    return;
+                }
+                Uri privateUri=copyUriToPrivate(sampleUri,"voices",name);
+                MobileStore.Voice voice=new MobileStore.Voice();voice.id="clone:"+java.util.UUID.randomUUID();voice.kind="clone";voice.origin="user";voice.name=name;voice.description=note;voice.value=fingerprint;voice.sampleUri=privateUri.toString();voice.language="zh";voice.gender="neutral";voice.tags=customTags;voice.previewText=previewText;voice.authorized=true;voice.createdAt=System.currentTimeMillis();
+                if(!activityDestroyed)mobileStore.saveVoice(voice);
+                runIfAlive(()->{
+                    saveCloneButton.setEnabled(true);
+                    refreshStudioVoices(voice.id);cloneSampleUri=null;cloneNameInput.setText("");cloneNoteInput.setText("");if(cloneTagsInput!=null)cloneTagsInput.setText("");clonePreviewTextInput.setText(VoiceCatalog.CN_PREVIEW);consentCheck.setChecked(false);sampleName.setText(R.string.no_sample);updateCloneActions();Toast.makeText(this,"克隆音色已成功保存到音色库。",Toast.LENGTH_SHORT).show();setStatus("克隆音色已保存。",false);
+                });
+            }catch(Exception error){
+                runIfAlive(()->{saveCloneButton.setEnabled(true);Toast.makeText(this,errorMessage(error),Toast.LENGTH_LONG).show();setStatus(errorMessage(error),true);});
+            }
+        });
     }
 
     private Uri copyUriToPrivate(Uri source,String folder,String name)throws Exception{
@@ -1869,7 +2015,30 @@ public class MainActivity extends Activity {
     }
 
     private void toggleRecording(){
-        if(wavRecorder!=null&&wavRecorder.isRecording()){try{File file=wavRecorder.stop();stopRecordTimer();recordSampleButton.setText(R.string.start_recording);prepareCloneSample(Uri.fromFile(file),file.getName());}catch(Exception error){Toast.makeText(this,errorMessage(error),Toast.LENGTH_LONG).show();}return;}
+        if(wavRecorder!=null&&wavRecorder.isRecording()){
+            final WavRecorder active=wavRecorder;
+            wavRecorder=null;
+            stopRecordTimer();
+            recordSampleButton.setEnabled(false);
+            recordSampleButton.setText("正在完成录音…");
+            executor.execute(()->{
+                try{
+                    File file=active.stop();
+                    runIfAlive(()->{
+                        recordSampleButton.setEnabled(true);
+                        recordSampleButton.setText(R.string.start_recording);
+                        if(file!=null)prepareCloneSample(Uri.fromFile(file),file.getName());
+                    });
+                }catch(Exception error){
+                    runIfAlive(()->{
+                        recordSampleButton.setEnabled(true);
+                        recordSampleButton.setText(R.string.start_recording);
+                        Toast.makeText(this,errorMessage(error),Toast.LENGTH_LONG).show();
+                    });
+                }
+            });
+            return;
+        }
         if(checkSelfPermission(Manifest.permission.RECORD_AUDIO)!=PackageManager.PERMISSION_GRANTED){requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO},RECORD_AUDIO_REQUEST);return;}
         try{cloneSampleUri=null;updateCloneActions();wavRecorder=new WavRecorder(this);File target=new File(getCacheDir(),"我的录音-"+System.currentTimeMillis()+".wav");wavRecorder.start(target);recordSampleButton.setText(R.string.stop_recording);sampleName.setText("正在录音，请保持环境安静");startRecordTimer();}catch(Exception error){Toast.makeText(this,errorMessage(error),Toast.LENGTH_LONG).show();}
     }
@@ -1889,23 +2058,39 @@ public class MainActivity extends Activity {
 
     private void cancelRecording(){
         if(wavRecorder==null||!wavRecorder.isRecording())return;
-        try{wavRecorder.stop();}catch(Exception ignored){}
-        stopRecordTimer();recordSampleButton.setText(R.string.start_recording);sampleName.setText(R.string.no_sample);setStatus("录音已取消，样本未保存。",false);
+        final WavRecorder active=wavRecorder;
+        wavRecorder=null;
+        stopRecordTimer();
+        recordSampleButton.setEnabled(false);
+        recordSampleButton.setText(R.string.start_recording);sampleName.setText(R.string.no_sample);setStatus("录音已取消，样本未保存。",false);
+        executor.execute(()->{
+            try{active.stop();}catch(Exception ignored){}
+            finally{runIfAlive(()->recordSampleButton.setEnabled(true));}
+        });
     }
 
     private void updateCloneActions(){if(previewCloneButton!=null)previewCloneButton.setEnabled(cloneSampleUri!=null&&consentCheck.isChecked()&&!clonePreviewTextInput.getText().toString().trim().isEmpty());}
 
     private void prepareCloneSample(Uri source,String originalName){
-        cloneSampleUri=null;updateCloneActions();sampleName.setText("正在分析并裁剪首尾静音…");setStatus("正在分析并裁剪首尾静音…",false);executor.execute(()->{try{String base=(originalName==null?"音色样本":originalName).replaceFirst("\\.[^.]+$","");File target=new File(getCacheDir(),safeName(base)+"-normalized-"+System.currentTimeMillis()+".wav");AudioNormalizer.Result result=AudioNormalizer.normalize(this,source,target);if(((result.bytes+2L)/3L)*4L>MAX_CLONE_BASE64_BYTES)throw new IllegalArgumentException("处理后的 Base64 仍超过 10 MB，请缩短样本。");runOnUiThread(()->{cloneSampleUri=result.uri;sampleName.setText(base+".wav · "+String.format(Locale.getDefault(),"%.1f 秒 · ",result.durationMs/1000f)+formatFileSize(result.bytes)+" · 已裁剪静音");if(cloneNameInput.getText().toString().trim().isEmpty())cloneNameInput.setText(base);setStatus("样本已就绪。",false);updateCloneActions();});}catch(Exception error){runOnUiThread(()->{cloneSampleUri=null;sampleName.setText(R.string.no_sample);setStatus(errorMessage(error),true);updateCloneActions();});}});
+        cloneSampleUri=null;updateCloneActions();sampleName.setText("正在分析并裁剪首尾静音…");setStatus("正在分析并裁剪首尾静音…",false);executor.execute(()->{try{String base=(originalName==null?"音色样本":originalName).replaceFirst("\\.[^.]+$","");File target=new File(getCacheDir(),safeName(base)+"-normalized-"+System.currentTimeMillis()+".wav");AudioNormalizer.Result result=AudioNormalizer.normalize(this,source,target);if(((result.bytes+2L)/3L)*4L>MAX_CLONE_BASE64_BYTES)throw new IllegalArgumentException("处理后的 Base64 仍超过 10 MB，请缩短样本。");runIfAlive(()->{cloneSampleUri=result.uri;sampleName.setText(base+".wav · "+String.format(Locale.getDefault(),"%.1f 秒 · ",result.durationMs/1000f)+formatFileSize(result.bytes)+" · 已裁剪静音");if(cloneNameInput.getText().toString().trim().isEmpty())cloneNameInput.setText(base);setStatus("样本已就绪。",false);updateCloneActions();});}catch(Exception error){runIfAlive(()->{cloneSampleUri=null;sampleName.setText(R.string.no_sample);setStatus(errorMessage(error),true);updateCloneActions();});}});
     }
 
     @Override public void onRequestPermissionsResult(int requestCode,String[] permissions,int[] grantResults){super.onRequestPermissionsResult(requestCode,permissions,grantResults);if(requestCode==RECORD_AUDIO_REQUEST){if(grantResults.length>0&&grantResults[0]==PackageManager.PERMISSION_GRANTED)toggleRecording();else Toast.makeText(this,"需要麦克风权限才能直接录音",Toast.LENGTH_LONG).show();}}
 
     private void insertTag(String tag) {
         String token = "[" + tag + "]";
-        int start = textInput.getSelectionStart();
-        int end = textInput.getSelectionEnd();
         String text = textInput.getText().toString();
+        int rawStart = textInput.getSelectionStart();
+        int rawEnd = textInput.getSelectionEnd();
+        int start;
+        int end;
+        if (rawStart < 0 || rawEnd < 0) {
+            start = text.length();
+            end = text.length();
+        } else {
+            start = Math.max(0, Math.min(text.length(), Math.min(rawStart, rawEnd)));
+            end = Math.max(0, Math.min(text.length(), Math.max(rawStart, rawEnd)));
+        }
         textInput.setText(text.substring(0, start) + token + text.substring(end));
         textInput.setSelection(start + token.length());
     }
@@ -2072,26 +2257,42 @@ public class MainActivity extends Activity {
     private void editVoiceMetadata(VoiceCatalog.VoiceOption voice){
         LinearLayout fields=new LinearLayout(this);fields.setOrientation(LinearLayout.VERTICAL);int pad=(int)(20*getResources().getDisplayMetrics().density);fields.setPadding(pad,0,pad,0);
         EditText name=new EditText(this);name.setHint("音色名称");name.setSingleLine(true);name.setFilters(new android.text.InputFilter[]{new android.text.InputFilter.LengthFilter(80)});name.setText(voice.name);fields.addView(name,new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT,LinearLayout.LayoutParams.WRAP_CONTENT));
-        EditText note=new EditText(this);note.setHint("使用备注");note.setFilters(new android.text.InputFilter[]{new android.text.InputFilter.LengthFilter(800)});note.setMinLines(3);note.setGravity(android.view.Gravity.TOP);note.setText(voice.description);fields.addView(note,new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT,LinearLayout.LayoutParams.WRAP_CONTENT));
+        EditText note=new EditText(this);note.setHint("design".equals(voice.kind)?"音色描述":"使用备注");note.setFilters(new android.text.InputFilter[]{new android.text.InputFilter.LengthFilter("design".equals(voice.kind)?4000:800)});note.setMinLines(3);note.setGravity(android.view.Gravity.TOP);note.setText(voice.description);fields.addView(note,new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT,LinearLayout.LayoutParams.WRAP_CONTENT));
         EditText tagsEdit=new EditText(this);tagsEdit.setHint("音色标签（逗号分隔，如：温柔, 叙事，最多 8 个）");tagsEdit.setSingleLine(true);tagsEdit.setText(voice.tags==null?"":voice.tags.replace(",",", "));fields.addView(tagsEdit,new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT,LinearLayout.LayoutParams.WRAP_CONTENT));
         AlertDialog dialog=new AlertDialog.Builder(this).setTitle("修改名称、备注与标签").setView(fields).setNegativeButton("取消",null).setPositiveButton("保存",null).create();
-        dialog.setOnShowListener(ignored->dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(view->{String nextName=name.getText().toString().trim();if(nextName.isEmpty()){name.setError("请输入音色名称");return;}String nextNote=note.getText().toString().trim();String nextTags=normalizeTagCsv(tagsEdit.getText().toString());if("design".equals(voice.kind)&&!nextNote.equals(voice.description)&&!voice.previewUri.isEmpty())deletePrivateUri(voice.previewUri);mobileStore.updateVoiceMetadata(voice.id,nextName,nextNote,nextTags);dialog.dismiss();loadLibraryPage();refreshStudioVoices(voice.id);Toast.makeText(this,"音色信息与标签已更新",Toast.LENGTH_SHORT).show();}));dialog.show();
+        dialog.setOnShowListener(ignored->dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(view->{String nextName=name.getText().toString().trim();if(nextName.isEmpty()){name.setError("请输入音色名称");return;}String nextNote=note.getText().toString().trim();if("design".equals(voice.kind)&&nextNote.isEmpty()){note.setError("设计音色描述不能为空");return;}String nextTags=normalizeTagCsv(tagsEdit.getText().toString());if("design".equals(voice.kind)&&!nextNote.equals(voice.description)&&!voice.previewUri.isEmpty())deletePrivateUri(voice.previewUri);mobileStore.updateVoiceMetadata(voice.id,nextName,nextNote,nextTags);dialog.dismiss();loadLibraryPage();refreshStudioVoices(voice.id);Toast.makeText(this,"音色信息与标签已更新",Toast.LENGTH_SHORT).show();}));dialog.show();
     }
 
     private void deletePrivateUri(String value){if(value==null||value.isEmpty())return;try{Uri uri=Uri.parse(value);if("file".equals(uri.getScheme())){File file=new File(uri.getPath());String root=getFilesDir().getCanonicalPath()+File.separator;if(file.getCanonicalPath().startsWith(root))file.delete();}}catch(Exception ignored){}}
     
     private void refreshHistoryProjectFilter() {
         int prevPos = historyProjectFilter.getSelectedItemPosition();
+        String selectedProjectId = (prevPos > 0 && prevPos <= historyProjectsList.size()) ? historyProjectsList.get(prevPos - 1).id : "";
         historyProjectsList = mobileStore.listProjects();
         List<String> labels = new ArrayList<>();
         labels.add(getString(R.string.history_all_projects));
-        for (MobileStore.Project p : historyProjectsList) labels.add(p.title.isEmpty() ? "未命名作品" : p.title);
+        int nextPos = 0;
+        for (int i = 0; i < historyProjectsList.size(); i++) {
+            MobileStore.Project p = historyProjectsList.get(i);
+            labels.add(p.title.isEmpty() ? "未命名作品" : p.title);
+            if (!selectedProjectId.isEmpty() && selectedProjectId.equals(p.id)) nextPos = i + 1;
+        }
         historyProjectFilter.setAdapter(new ArrayAdapter<>(this, android.R.layout.simple_spinner_dropdown_item, labels));
-        if (prevPos >= 0 && prevPos < labels.size()) historyProjectFilter.setSelection(prevPos);
+        historyProjectFilter.setSelection(nextPos);
+    }
+
+    private boolean historyProjectsChanged(List<MobileStore.Project> latest) {
+        if (historyProjectsList.size() != latest.size()) return true;
+        for (int i = 0; i < latest.size(); i++) {
+            MobileStore.Project a = historyProjectsList.get(i);
+            MobileStore.Project b = latest.get(i);
+            if (!a.id.equals(b.id) || !a.title.equals(b.title)) return true;
+        }
+        return false;
     }
 
     private void loadHistoryPage() {
-        if (historyProjectFilter.getAdapter() == null || historyProjectsList.size() != mobileStore.listProjects().size()) {
+        if (historyProjectFilter.getAdapter() == null || historyProjectsChanged(mobileStore.listProjects())) {
             refreshHistoryProjectFilter();
         }
         purgeExpiredTrash();
@@ -2272,7 +2473,8 @@ public class MainActivity extends Activity {
             while (c.moveToNext()) {
                 long mediaId = c.getLong(0); Uri uri = Uri.withAppendedPath(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, String.valueOf(mediaId));
                 if (mobileStore.hasUri(uri.toString())) continue;
-                MobileStore.Generation g = new MobileStore.Generation(); g.id="media:"+mediaId; g.uri=uri.toString(); g.fileName=c.getString(1);
+                String display = c.getString(1);
+                MobileStore.Generation g = new MobileStore.Generation(); g.id="media:"+mediaId; g.uri=uri.toString(); g.fileName=(display != null && !display.isEmpty()) ? display : ("ShengYu-" + mediaId);
                 g.text="由旧版声屿生成的音频"; g.direction=""; g.voiceName="历史音频"; g.mode="preset"; g.source="official"; g.status="completed"; g.model="TTS";
                 String mime=c.getString(4); g.format=mime != null && mime.contains("mpeg") ? "mp3" : "wav"; g.size=c.getLong(2); g.elapsedMs=0;
                 g.createdAt=c.getLong(3)*1000L; mobileStore.addGeneration(g);
@@ -2315,7 +2517,7 @@ public class MainActivity extends Activity {
 
     private void cleanupWorkspace(String action){
         if("trash".equals(action)){emptyTrash();return;}List<MobileStore.Generation> targets="expired".equals(action)?mobileStore.expiredTrash():"failed".equals(action)?mobileStore.failedGenerations():new ArrayList<>();
-        if("previews".equals(action)){new AlertDialog.Builder(this).setTitle("删除全部固定试听缓存？").setMessage("下次试听需重新生成。").setNegativeButton("取消",null).setPositiveButton("清理",(d,w)->{File dir=new File(getFilesDir(),"previews");File[] files=dir.listFiles();int count=0;if(files!=null)for(File file:files)if(file.delete())count++;for(MobileStore.Voice voice:mobileStore.listVoices())mobileStore.setPreviewUri(voice.id,"");SharedPreferences.Editor editor=getPreferencesStore().edit();for(VoiceCatalog.VoiceOption voice:VoiceCatalog.system(getPreferencesStore()))editor.remove("preview_"+voice.id);editor.apply();loadWorkspacePage();Toast.makeText(this,"清理完成，处理 "+count+" 项",Toast.LENGTH_SHORT).show();}).show();return;}
+        if("previews".equals(action)){new AlertDialog.Builder(this).setTitle("删除全部固定试听缓存？").setMessage("下次试听需重新生成。").setNegativeButton("取消",null).setPositiveButton("清理",(d,w)->{File dir=new File(getFilesDir(),"previews");File[] files=dir.listFiles();int count=0;if(files!=null)for(File file:files)if(file.delete())count++;for(MobileStore.Voice voice:mobileStore.listVoices())mobileStore.setPreviewUri(voice.id,"");SharedPreferences.Editor editor=getPreferencesStore().edit();for(VoiceCatalog.VoiceOption voice:VoiceCatalog.system(getPreferencesStore()))editor.remove("preview_"+voice.id);editor.apply();refreshStudioVoices(null);loadWorkspacePage();Toast.makeText(this,"清理完成，处理 "+count+" 项",Toast.LENGTH_SHORT).show();}).show();return;}
         for(MobileStore.Generation item:targets){deleteGenerationMedia(item);mobileStore.removeGeneration(item.id);}loadWorkspacePage();Toast.makeText(this,"清理完成，处理 "+targets.size()+" 项",Toast.LENGTH_SHORT).show();
     }
 
@@ -2330,9 +2532,8 @@ public class MainActivity extends Activity {
                 securePreferences.setApiKey(entered);
                 settingsApiKeyInput.setText("");
             }
-            String base = settingsApiBase.getText().toString().trim();
+            String base = normalizeBaseUrl(settingsApiBase.getText().toString().trim());
             baseUrlInput.setText(base);
-            base=normalizeBaseUrl();
             getPreferencesStore().edit().putString("api_base", base).putBoolean("onboarding_complete",!securePreferences.getApiKey().isEmpty()).apply();
             if (showToast) Toast.makeText(this, "API 配置已保存", Toast.LENGTH_SHORT).show();
             settingsApiStatus.setText(securePreferences.getApiKey().isEmpty()?"尚未配置 API Key":"API Key 已配置");settingsApiStatus.setTextColor(getColor(securePreferences.getApiKey().isEmpty()?R.color.error:R.color.mint_dark));return true;
@@ -2451,7 +2652,7 @@ public class MainActivity extends Activity {
         settingsConnectionProbe.setTextColor(getColor(R.color.muted));
         executor.execute(() -> {
             try {
-                String base = getPreferencesStore().getString("api_base", DEFAULT_BASE);
+                String base = normalizeBaseUrl(getPreferencesStore().getString("api_base", DEFAULT_BASE));
                 HttpResult result = request(base + "/models", "GET", securePreferences.getApiKey(), null);
                 if (result.code < 200 || result.code >= 300) throw new IOException(friendlyError(result.code));
                 List<String> available = new ArrayList<>();
@@ -2465,14 +2666,14 @@ public class MainActivity extends Activity {
                     }
                 }
                 String summary = available.isEmpty() ? "模型服务 API 可用" : "模型服务 API 可用 · 已就绪 " + available.size() + " 个模型";
-                runOnUiThread(() -> {
+                runIfAlive(() -> {
                     settingsTestConnectionButton.setEnabled(true);
                     settingsConnectionProbe.setText(summary);
                     settingsConnectionProbe.setTextColor(getColor(R.color.mint_dark));
                     checkMimoHealth();
                 });
             } catch (Exception error) {
-                runOnUiThread(() -> {
+                runIfAlive(() -> {
                     settingsTestConnectionButton.setEnabled(true);
                     settingsConnectionProbe.setText(errorMessage(error));
                     settingsConnectionProbe.setTextColor(getColor(R.color.error));
@@ -2512,7 +2713,10 @@ public class MainActivity extends Activity {
                 try (java.io.InputStream in = conn.getInputStream()) {
                     byte[] buf = new byte[4096];
                     int n;
-                    while ((n = in.read(buf)) != -1) baos.write(buf, 0, n);
+                    while ((n = in.read(buf)) != -1) {
+                        if (baos.size() + n > 2 * 1024 * 1024) throw new java.io.IOException("更新响应超过大小限制");
+                        baos.write(buf, 0, n);
+                    }
                 }
                 org.json.JSONObject json = new org.json.JSONObject(baos.toString("UTF-8"));
                 String tag = json.optString("tag_name", "").trim();
@@ -2532,7 +2736,7 @@ public class MainActivity extends Activity {
                 boolean hasUpdate = !latest.isEmpty() && compareSemver(latest, BuildConfig.VERSION_NAME) > 0;
                 final String downloadTarget = apkUrl;
                 final String latestLabel = latest;
-                runOnUiThread(() -> {
+                runIfAlive(() -> {
                     if (btn != null) btn.setEnabled(true);
                     if (hasUpdate) {
                         if (statusView != null) statusView.setText("发现新版本 v" + latestLabel + "（当前 v" + BuildConfig.VERSION_NAME + "）");
@@ -2551,7 +2755,7 @@ public class MainActivity extends Activity {
                     }
                 });
             } catch (Exception ignored) {
-                runOnUiThread(() -> {
+                runIfAlive(() -> {
                     if (btn != null) btn.setEnabled(true);
                     if (statusView != null) statusView.setText("暂时无法检查更新（当前 v" + BuildConfig.VERSION_NAME + "）");
                 });
@@ -2575,7 +2779,7 @@ public class MainActivity extends Activity {
     }
 
     private void checkMimoHealth(){
-        if(!hasSavedApiKey()){healthStatus.setText("等待 API Key");healthStatus.setTextColor(getColor(R.color.error));return;}healthStatus.setText("正在连接");executor.execute(()->{try{HttpResult result=request(getPreferencesStore().getString("api_base",DEFAULT_BASE)+"/models","GET",securePreferences.getApiKey(),null);runOnUiThread(()->{healthStatus.setText(result.code>=200&&result.code<300?"API 已连接":"连接异常");healthStatus.setTextColor(getColor(result.code>=200&&result.code<300?R.color.mint_dark:R.color.error));});}catch(Exception error){runOnUiThread(()->{healthStatus.setText("连接异常");healthStatus.setTextColor(getColor(R.color.error));});}});
+        if(!hasSavedApiKey()){healthStatus.setText("等待 API Key");healthStatus.setTextColor(getColor(R.color.error));return;}healthStatus.setText("正在连接");executor.execute(()->{try{String base=normalizeBaseUrl(getPreferencesStore().getString("api_base",DEFAULT_BASE));HttpResult result=request(base+"/models","GET",securePreferences.getApiKey(),null);runIfAlive(()->{healthStatus.setText(result.code>=200&&result.code<300?"API 已连接":"连接异常");healthStatus.setTextColor(getColor(result.code>=200&&result.code<300?R.color.mint_dark:R.color.error));});}catch(Exception error){runIfAlive(()->{healthStatus.setText("连接异常");healthStatus.setTextColor(getColor(R.color.error));});}});
     }
 
     private boolean hasSavedApiKey() {
@@ -2600,7 +2804,11 @@ public class MainActivity extends Activity {
     }
 
     private String normalizeBaseUrl() throws Exception {
-        String value = baseUrlInput.getText().toString().trim();
+        return normalizeBaseUrl(baseUrlInput.getText().toString().trim());
+    }
+
+    private String normalizeBaseUrl(String raw) throws Exception {
+        String value = raw == null ? "" : raw.trim();
         if (value.endsWith("/")) value = value.substring(0, value.length() - 1);
         if (value.endsWith("/chat/completions")) value = value.substring(0, value.length() - "/chat/completions".length());
         URI uri = new URI(value);
@@ -2609,11 +2817,52 @@ public class MainActivity extends Activity {
             uri.getRawUserInfo() != null || uri.getRawQuery() != null || uri.getRawFragment() != null) {
             throw new IllegalArgumentException("API Base URL 必须是有效的 HTTPS 地址。");
         }
-        if ("localhost".equals(host) || "0.0.0.0".equals(host) || "::1".equals(host) ||
-            host.startsWith("127.") || host.startsWith("169.254.") || host.startsWith("fe80:")) {
-            throw new IllegalArgumentException("API Base URL 不能指向本机或链路本地地址。");
+        if ("localhost".equals(host) || host.matches("^(?:.+\\.)?localhost\\.?$") ||
+            "metadata.google.internal".equals(host) || "metadata.goog".equals(host) || "metadata.azure.internal".equals(host) ||
+            "0.0.0.0".equals(host) || "::".equals(host) || "::1".equals(host) ||
+            host.startsWith("0.") || host.startsWith("10.") || host.startsWith("127.") ||
+            host.startsWith("169.254.") || host.startsWith("192.168.") ||
+            host.matches("^172\\.(?:1[6-9]|2\\d|3[0-1])\\..*") ||
+            host.matches("^100\\.(?:6[4-9]|[7-9]\\d|1[0-1]\\d|12[0-7])\\..*") ||
+            host.matches("^(?:22[4-9]|2[3-5]\\d)\\..*") ||
+            host.matches("^f[cd][0-9a-f]{2}:.*") ||
+            host.matches("^fe[89ab][0-9a-f]:.*") ||
+            host.matches("^ff[0-9a-f]{2}:.*") ||
+            host.startsWith("::ffff:")) {
+            throw new IllegalArgumentException("API Base URL 不能指向本机、私有内网或链路本地地址。");
         }
         return value;
+    }
+
+    private static boolean isBlockedInetAddress(java.net.InetAddress addr) {
+        if (addr.isAnyLocalAddress() || addr.isLoopbackAddress() || addr.isLinkLocalAddress()
+            || addr.isSiteLocalAddress() || addr.isMulticastAddress()) {
+            return true;
+        }
+        byte[] raw = addr.getAddress();
+        if (raw.length == 4) {
+            int a = raw[0] & 0xff;
+            int b = raw[1] & 0xff;
+            if (a == 0 || a == 10 || a == 127 || (a == 100 && b >= 64 && b <= 127)
+                || (a == 169 && b == 254) || (a == 172 && b >= 16 && b <= 31)
+                || (a == 192 && b == 168) || a >= 224) {
+                return true;
+            }
+        } else if (raw.length == 16) {
+            int first = raw[0] & 0xff;
+            if ((first & 0xfe) == 0xfc) return true; // fc00::/7 ULA
+        }
+        return false;
+    }
+
+    private static void assertPublicHost(String url) throws Exception {
+        String host = new URL(url).getHost();
+        if (host == null || host.isEmpty()) throw new IOException("语音服务地址无效。");
+        for (java.net.InetAddress addr : java.net.InetAddress.getAllByName(host)) {
+            if (isBlockedInetAddress(addr)) {
+                throw new IOException("语音服务地址解析为私有内网或回环地址，已拒绝连接。");
+            }
+        }
     }
 
     private String saveSettings() throws Exception {
@@ -2677,37 +2926,55 @@ public class MainActivity extends Activity {
                     try (OutputStream output = getContentResolver().openOutputStream(target)) {
                         if (output == null) throw new IOException("无法写入字幕文件。");
                         output.write(subtitles);
-                        runOnUiThread(() -> setStatus("SRT 字幕已导出。", false));
+                        runIfAlive(() -> setStatus("SRT 字幕已导出。", false));
                     } catch (Exception error) {
-                        runOnUiThread(() -> setStatus(errorMessage(error), true));
+                        runIfAlive(() -> setStatus(errorMessage(error), true));
                     }
                 });
             }
             return;
         }
-        if (resultCode != RESULT_OK || data == null || data.getData() == null) return;
-        if(requestCode==EXPORT_AUDIO_REQUEST){Uri source=pendingDownloadUri,target=data.getData();pendingDownloadUri=null;if(source==null)return;executor.execute(()->{try(InputStream input=getContentResolver().openInputStream(source);OutputStream output=getContentResolver().openOutputStream(target)){if(input==null||output==null)throw new IOException("无法读写音频文件。");byte[] buffer=new byte[8192];int count;while((count=input.read(buffer))!=-1)output.write(buffer,0,count);runOnUiThread(()->Toast.makeText(this,"音频已下载",Toast.LENGTH_SHORT).show());}catch(Exception error){runOnUiThread(()->Toast.makeText(this,"下载失败："+errorMessage(error),Toast.LENGTH_LONG).show());}});return;}
-        if (requestCode == EXPORT_BACKUP_REQUEST) {
-            Uri target=data.getData();executor.execute(()->{try(OutputStream output=getContentResolver().openOutputStream(target)){if(output==null)throw new IOException("无法创建备份文件。");WorkspaceArchive.exportZip(output,mobileStore,getContentResolver(),getPreferencesStore());getPreferencesStore().edit().putLong("last_backup_at",System.currentTimeMillis()).apply();runOnUiThread(()->{loadWorkspacePage();Toast.makeText(this,"ZIP 工作区备份已导出",Toast.LENGTH_SHORT).show();});}catch(Exception error){runOnUiThread(()->Toast.makeText(this,"导出失败："+errorMessage(error),Toast.LENGTH_LONG).show());}});
-            return;
-        }
-        if (requestCode == EXPORT_SELECTED_ZIP_REQUEST) {
+        if (requestCode == EXPORT_AUDIO_REQUEST) {
+            Uri source = pendingDownloadUri;
+            pendingDownloadUri = null;
+            if (resultCode != RESULT_OK || data == null || data.getData() == null || source == null) return;
             Uri target = data.getData();
-            List<MobileStore.Generation> batch = new ArrayList<>(pendingBulkExportItems);
-            pendingBulkExportItems.clear();
             executor.execute(() -> {
-                try (OutputStream output = getContentResolver().openOutputStream(target)) {
-                    if (output == null) throw new IOException("无法创建导出 ZIP 文件。");
-                    int count = WorkspaceArchive.exportSelectedAudioZip(output, batch, getContentResolver());
-                    runOnUiThread(() -> Toast.makeText(this, "已批量导出 " + count + " 条音频到 ZIP", Toast.LENGTH_SHORT).show());
+                try (InputStream input = getContentResolver().openInputStream(source); OutputStream output = getContentResolver().openOutputStream(target)) {
+                    if (input == null || output == null) throw new IOException("无法读写音频文件。");
+                    byte[] buffer = new byte[8192];
+                    int count;
+                    while ((count = input.read(buffer)) != -1) output.write(buffer, 0, count);
+                    runIfAlive(() -> Toast.makeText(this, "音频已下载", Toast.LENGTH_SHORT).show());
                 } catch (Exception error) {
-                    runOnUiThread(() -> Toast.makeText(this, "批量导出失败：" + errorMessage(error), Toast.LENGTH_LONG).show());
+                    runIfAlive(() -> Toast.makeText(this, "下载失败：" + errorMessage(error), Toast.LENGTH_LONG).show());
                 }
             });
             return;
         }
+        if (requestCode == EXPORT_SELECTED_ZIP_REQUEST) {
+            List<MobileStore.Generation> batch = new ArrayList<>(pendingBulkExportItems);
+            pendingBulkExportItems.clear();
+            if (resultCode != RESULT_OK || data == null || data.getData() == null || batch.isEmpty()) return;
+            Uri target = data.getData();
+            executor.execute(() -> {
+                try (OutputStream output = getContentResolver().openOutputStream(target)) {
+                    if (output == null) throw new IOException("无法创建导出 ZIP 文件。");
+                    int count = WorkspaceArchive.exportSelectedAudioZip(output, batch, getContentResolver());
+                    runIfAlive(() -> Toast.makeText(this, "已批量导出 " + count + " 条音频到 ZIP", Toast.LENGTH_SHORT).show());
+                } catch (Exception error) {
+                    runIfAlive(() -> Toast.makeText(this, "批量导出失败：" + errorMessage(error), Toast.LENGTH_LONG).show());
+                }
+            });
+            return;
+        }
+        if (resultCode != RESULT_OK || data == null || data.getData() == null) return;
+        if (requestCode == EXPORT_BACKUP_REQUEST) {
+            Uri target=data.getData();executor.execute(()->{try(OutputStream output=getContentResolver().openOutputStream(target)){if(output==null)throw new IOException("无法创建备份文件。");WorkspaceArchive.exportZip(output,mobileStore,getContentResolver(),getPreferencesStore());getPreferencesStore().edit().putLong("last_backup_at",System.currentTimeMillis()).apply();runIfAlive(()->{loadWorkspacePage();Toast.makeText(this,"ZIP 工作区备份已导出",Toast.LENGTH_SHORT).show();});}catch(Exception error){runIfAlive(()->Toast.makeText(this,"导出失败："+errorMessage(error),Toast.LENGTH_LONG).show());}});
+            return;
+        }
         if (requestCode == IMPORT_BACKUP_REQUEST) {
-            Uri source=data.getData();new AlertDialog.Builder(this).setTitle("导入备份").setMessage("将以合并方式恢复备份（兼容桌面/Web 与手机备份），现有数据不会被覆盖。继续？").setNegativeButton("取消",null).setPositiveButton("合并恢复",(d,w)->executor.execute(()->{try(InputStream input=getContentResolver().openInputStream(source)){if(input==null)throw new IOException("无法读取备份文件。");WorkspaceArchive.importZip(input,getCacheDir(),getFilesDir(),mobileStore,getContentResolver(),getPreferencesStore());runOnUiThread(()->{refreshProjectSpinner();refreshStudioVoices(null);loadWorkspacePage();Toast.makeText(this,"备份已合并恢复",Toast.LENGTH_SHORT).show();});}catch(Exception error){runOnUiThread(()->Toast.makeText(this,"恢复失败："+errorMessage(error),Toast.LENGTH_LONG).show());}})).show();
+            Uri source=data.getData();new AlertDialog.Builder(this).setTitle("导入备份").setMessage("将以合并方式恢复备份（兼容桌面/Web 与手机备份），现有数据不会被覆盖。继续？").setNegativeButton("取消",null).setPositiveButton("合并恢复",(d,w)->executor.execute(()->{try(InputStream input=getContentResolver().openInputStream(source)){if(input==null)throw new IOException("无法读取备份文件。");WorkspaceArchive.importZip(input,getCacheDir(),getFilesDir(),mobileStore,getContentResolver(),getPreferencesStore());runIfAlive(()->{refreshProjectSpinner();refreshStudioVoices(null);loadWorkspacePage();Toast.makeText(this,"备份已合并恢复",Toast.LENGTH_SHORT).show();});}catch(Exception error){runIfAlive(()->Toast.makeText(this,"恢复失败："+errorMessage(error),Toast.LENGTH_LONG).show());}})).show();
             return;
         }
         if (requestCode != PICK_AUDIO_REQUEST) return;
@@ -2720,8 +2987,11 @@ public class MainActivity extends Activity {
 
     private String displayName(Uri uri) {
         try (Cursor cursor = getContentResolver().query(uri, new String[]{OpenableColumns.DISPLAY_NAME}, null, null, null)) {
-            if (cursor != null && cursor.moveToFirst()) return cursor.getString(0);
-        }
+            if (cursor != null && cursor.moveToFirst()) {
+                String name = cursor.getString(0);
+                if (name != null && !name.isEmpty()) return name;
+            }
+        } catch (Exception ignored) { }
         return "已选择音频样本";
     }
 
@@ -2732,19 +3002,49 @@ public class MainActivity extends Activity {
     }
 
     private void streamVoiceAudio(VoiceCatalog.VoiceOption voice,String text,String direction){
-        final String key,base;try{key=saveSettings();base=normalizeBaseUrl();}catch(Exception error){setStatus(error.getMessage(),true);return;}final long startedAt=System.currentTimeMillis();final String generationId=java.util.UUID.randomUUID().toString();MobileStore.Generation running=new MobileStore.Generation();running.id=generationId;running.projectId=currentProject==null?"":currentProject.id;running.text=text;running.direction=direction;running.voiceId=voice.id;running.voiceName=voice.name;running.mode=voice.kind;running.source=voice.origin;running.model=modelForVoice(voice);running.format="pcm16";running.status="running";running.createdAt=startedAt;mobileStore.addGeneration(running);streamingActive=true;instantPreviewButton.setText("关闭即时试听");setBusy(true,"正在建立低延迟音频流…");
-        executor.execute(()->{ByteArrayOutputStream pcm=new ByteArrayOutputStream();try{
+        final String key,base;try{key=saveSettings();base=normalizeBaseUrl();}catch(Exception error){setStatus(error.getMessage(),true);return;}final long startedAt=System.currentTimeMillis();final String generationId=java.util.UUID.randomUUID().toString();MobileStore.Generation running=new MobileStore.Generation();running.id=generationId;running.projectId=currentProject==null?"":currentProject.id;running.text=text;running.direction=direction;running.voiceId=voice.id;running.voiceName=voice.name;running.mode=voice.kind;running.source=voice.origin;running.model=modelForVoice(voice);running.format="pcm16";running.status="running";running.createdAt=startedAt;mobileStore.addGeneration(running);final long session=streamSessionId.incrementAndGet();streamingActive=true;instantPreviewButton.setText("关闭即时试听");setBusy(true,"正在建立低延迟音频流…");
+        executor.execute(()->{ByteArrayOutputStream pcm=new ByteArrayOutputStream();HttpURLConnection connection=null;try{
             JSONObject payload=buildPayloadForVoice(voice,text,direction,"pcm16");payload.getJSONObject("audio").put("format","pcm16");payload.put("stream",true);byte[] body=payload.toString().getBytes(StandardCharsets.UTF_8);
-            HttpURLConnection connection=(HttpURLConnection)new URL(base+"/chat/completions").openConnection();activeStreamConnection=connection;connection.setInstanceFollowRedirects(false);connection.setRequestMethod("POST");connection.setConnectTimeout(20_000);connection.setReadTimeout(180_000);connection.setDoOutput(true);connection.setRequestProperty("Content-Type","application/json; charset=utf-8");connection.setRequestProperty("Accept","text/event-stream");connection.setRequestProperty("api-key",key);connection.setFixedLengthStreamingMode(body.length);try(OutputStream out=connection.getOutputStream()){out.write(body);}int code=connection.getResponseCode();if(code<200||code>=300)throw new IOException(friendlyError(code));
-            int min=AudioTrack.getMinBufferSize(24000,AudioFormat.CHANNEL_OUT_MONO,AudioFormat.ENCODING_PCM_16BIT);streamTrack=new AudioTrack.Builder().setAudioAttributes(new AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA).setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build()).setAudioFormat(new AudioFormat.Builder().setSampleRate(24000).setEncoding(AudioFormat.ENCODING_PCM_16BIT).setChannelMask(AudioFormat.CHANNEL_OUT_MONO).build()).setBufferSizeInBytes(Math.max(min,48000)).setTransferMode(AudioTrack.MODE_STREAM).build();streamTrack.play();
-            String contentType=connection.getContentType()==null?"":connection.getContentType();if(contentType.contains("application/json")){JSONObject response=new JSONObject(new String(readStream(connection.getInputStream()),StandardCharsets.UTF_8));String encoded=response.getJSONArray("choices").getJSONObject(0).getJSONObject("message").getJSONObject("audio").optString("data");if(!encoded.isEmpty()){byte[] bytes=Base64.decode(encoded,Base64.DEFAULT);pcm.write(bytes);streamTrack.write(bytes,0,bytes.length);}}else try(BufferedReader reader=new BufferedReader(new InputStreamReader(connection.getInputStream(),StandardCharsets.UTF_8))){String line;while(streamingActive&&(line=reader.readLine())!=null){if(!line.startsWith("data:"))continue;String raw=line.substring(5).trim();if(raw.isEmpty()||"[DONE]".equals(raw))continue;try{JSONObject chunk=new JSONObject(raw);String encoded=chunk.getJSONArray("choices").getJSONObject(0).getJSONObject("delta").getJSONObject("audio").optString("data");if(!encoded.isEmpty()){byte[] bytes=Base64.decode(encoded,Base64.DEFAULT);pcm.write(bytes);streamTrack.write(bytes,0,bytes.length);}}catch(Exception ignored){}}}
-            if(!streamingActive){mobileStore.removeGeneration(generationId);return;}if(pcm.size()==0)throw new IOException("流式响应结束，但没有收到音频数据。");byte[] wav=pcm16ToWav(pcm.toByteArray(),24000);Uri saved=saveAudio(wav,"wav",voice.name,text);MobileStore.Generation record=running;record.uri=saved.toString();record.fileName=displayName(saved);record.status="completed";record.size=wav.length;record.elapsedMs=System.currentTimeMillis()-startedAt;record.durationMs=pcm.size()*1000L/(24000*2);mobileStore.addGeneration(record);currentAudioUri=saved;runOnUiThread(()->{showResultMetadata("wav",wav.length);setStatus("试听完成，WAV 已保存。",false);loadRecentVersions();});
-        }catch(Exception error){if(streamingActive){MobileStore.Generation failed=running;failed.status="failed";failed.error=errorMessage(error);failed.elapsedMs=System.currentTimeMillis()-startedAt;mobileStore.addGeneration(failed);runOnUiThread(()->setStatus(errorMessage(error),true));}else mobileStore.removeGeneration(generationId);}
-        finally{releaseStream();runOnUiThread(()->{streamingActive=false;instantPreviewButton.setText(R.string.instant_preview);setBusy(false,null);});}});
+            assertPublicHost(base+"/chat/completions");
+            if(!streamingActive||streamSessionId.get()!=session){safeRemoveGeneration(generationId);return;}
+            connection=(HttpURLConnection)new URL(base+"/chat/completions").openConnection();activeStreamConnection=connection;connection.setInstanceFollowRedirects(false);connection.setRequestMethod("POST");connection.setConnectTimeout(20_000);connection.setReadTimeout(180_000);connection.setDoOutput(true);connection.setRequestProperty("Content-Type","application/json; charset=utf-8");connection.setRequestProperty("Accept","text/event-stream");connection.setRequestProperty("api-key",key);connection.setFixedLengthStreamingMode(body.length);try(OutputStream out=connection.getOutputStream()){out.write(body);}int code=connection.getResponseCode();if(code<200||code>=300)throw new IOException(friendlyError(code));
+            int min=AudioTrack.getMinBufferSize(24000,AudioFormat.CHANNEL_OUT_MONO,AudioFormat.ENCODING_PCM_16BIT);
+            AudioTrack track=new AudioTrack.Builder().setAudioAttributes(new AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA).setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build()).setAudioFormat(new AudioFormat.Builder().setSampleRate(24000).setEncoding(AudioFormat.ENCODING_PCM_16BIT).setChannelMask(AudioFormat.CHANNEL_OUT_MONO).build()).setBufferSizeInBytes(Math.max(min,48000)).setTransferMode(AudioTrack.MODE_STREAM).build();
+            synchronized(streamLock){if(!streamingActive||streamSessionId.get()!=session){track.release();safeRemoveGeneration(generationId);return;}streamTrack=track;track.play();}
+            final int maxStreamPcmBytes = 64 * 1024 * 1024;
+            String contentType=connection.getContentType()==null?"":connection.getContentType();if(contentType.contains("application/json")){JSONObject response=new JSONObject(new String(readStream(connection.getInputStream()),StandardCharsets.UTF_8));String encoded=optNonNull(response.getJSONArray("choices").getJSONObject(0).getJSONObject("message").getJSONObject("audio"),"data","");if(!encoded.isEmpty()){byte[] bytes=Base64.decode(encoded,Base64.DEFAULT);if(pcm.size()+bytes.length>maxStreamPcmBytes)throw new IOException("流式音频超过大小限制。");pcm.write(bytes);writeStreamChunk(session,bytes);}}else try(BufferedReader reader=new BufferedReader(new InputStreamReader(connection.getInputStream(),StandardCharsets.UTF_8))){String line;while(streamingActive&&streamSessionId.get()==session&&(line=reader.readLine())!=null){if(!line.startsWith("data:"))continue;String raw=line.substring(5).trim();if(raw.isEmpty()||"[DONE]".equals(raw))continue;try{JSONObject chunk=new JSONObject(raw);String encoded=optNonNull(chunk.getJSONArray("choices").getJSONObject(0).getJSONObject("delta").getJSONObject("audio"),"data","");if(!encoded.isEmpty()){byte[] bytes=Base64.decode(encoded,Base64.DEFAULT);if(pcm.size()+bytes.length>maxStreamPcmBytes)throw new IOException("流式音频超过大小限制。");pcm.write(bytes);writeStreamChunk(session,bytes);}}catch(IOException limitError){throw limitError;}catch(Exception ignored){}}}
+            if(!streamingActive||streamSessionId.get()!=session){safeRemoveGeneration(generationId);return;}if(pcm.size()==0)throw new IOException("流式响应结束，但没有收到音频数据。");byte[] wav=pcm16ToWav(pcm.toByteArray(),24000);Uri saved=saveAudio(wav,"wav",voice.name,text);MobileStore.Generation record=running;record.format="wav";record.uri=saved.toString();record.fileName=displayName(saved);record.status="completed";record.size=wav.length;record.elapsedMs=System.currentTimeMillis()-startedAt;record.durationMs=pcm.size()*1000L/(24000*2);safeAddGeneration(record);runIfAlive(()->{currentAudioUri=saved;showResultMetadata("wav",wav.length);setStatus("试听完成，WAV 已保存。",false);loadRecentVersions();});
+        }catch(Exception error){if(streamingActive&&streamSessionId.get()==session){MobileStore.Generation failed=running;failed.status="failed";failed.error=errorMessage(error);failed.elapsedMs=System.currentTimeMillis()-startedAt;safeAddGeneration(failed);runIfAlive(()->setStatus(errorMessage(error),true));}else safeRemoveGeneration(generationId);}
+        finally{if(connection!=null){try{connection.disconnect();}catch(Exception ignored){}}if(streamSessionId.get()==session){releaseStream();runIfAlive(()->{if(streamSessionId.get()==session){streamingActive=false;instantPreviewButton.setText(R.string.instant_preview);setBusy(false,null);}});}}});
     }
 
-    private void stopInstantPreview(){streamingActive=false;if(activeStreamConnection!=null)activeStreamConnection.disconnect();releaseStream();instantPreviewButton.setText(R.string.instant_preview);setBusy(false,null);setStatus("即时试听已关闭。",false);}
-    private void releaseStream(){if(streamTrack!=null){try{streamTrack.stop();}catch(Exception ignored){}streamTrack.release();streamTrack=null;}if(activeStreamConnection!=null){activeStreamConnection.disconnect();activeStreamConnection=null;}}
+    private void writeStreamChunk(long session, byte[] bytes) {
+        synchronized (streamLock) {
+            if (streamingActive && streamSessionId.get() == session && streamTrack != null) {
+                try { streamTrack.write(bytes, 0, bytes.length); } catch (Exception ignored) {}
+            }
+        }
+    }
+
+    private void stopInstantPreview(){streamSessionId.incrementAndGet();streamingActive=false;releaseStream();instantPreviewButton.setText(R.string.instant_preview);setBusy(false,null);setStatus("即时试听已关闭。",false);}
+    private void releaseStream(){
+        synchronized(streamLock){
+            if(streamTrack!=null){
+                try{streamTrack.stop();}catch(Exception ignored){}
+                try{streamTrack.release();}catch(Exception ignored){}
+                streamTrack=null;
+            }
+        }
+        final HttpURLConnection conn=activeStreamConnection;
+        activeStreamConnection=null;
+        if(conn!=null){
+            if(Looper.myLooper()==Looper.getMainLooper()){
+                new Thread(()->{try{conn.disconnect();}catch(Exception ignored){}},"shengyu-stream-close").start();
+            }else{
+                try{conn.disconnect();}catch(Exception ignored){}
+            }
+        }
+    }
     private byte[] pcm16ToWav(byte[] pcm,int sampleRate)throws Exception{ByteArrayOutputStream out=new ByteArrayOutputStream();int data=pcm.length;writeAscii(out,"RIFF");writeLe32(out,36+data);writeAscii(out,"WAVEfmt ");writeLe32(out,16);writeLe16(out,1);writeLe16(out,1);writeLe32(out,sampleRate);writeLe32(out,sampleRate*2);writeLe16(out,2);writeLe16(out,16);writeAscii(out,"data");writeLe32(out,data);out.write(pcm);return out.toByteArray();}
     private void writeAscii(ByteArrayOutputStream out,String value)throws Exception{out.write(value.getBytes(StandardCharsets.US_ASCII));}private void writeLe32(ByteArrayOutputStream out,int value){out.write(value&255);out.write(value>>8&255);out.write(value>>16&255);out.write(value>>24&255);}private void writeLe16(ByteArrayOutputStream out,int value){out.write(value&255);out.write(value>>8&255);}
 
@@ -2756,12 +3056,12 @@ public class MainActivity extends Activity {
             try{
                 JSONObject payload=buildPayloadForVoice(voice,text,direction,format);HttpResult result=requestWithRetry(base+"/chat/completions",key,payload.toString());if(result.code<200||result.code>=300)throw new IOException(friendlyError(result.code));
                 JSONObject body=new JSONObject(result.body);String data=body.getJSONArray("choices").getJSONObject(0).getJSONObject("message").getJSONObject("audio").getString("data");byte[] audio=Base64.decode(data,Base64.DEFAULT);
-                if(previewOnly){Uri uri=savePreviewAudio(audio,format,voice.id);if(voice.id.startsWith("system-"))getPreferencesStore().edit().putString("preview_"+voice.id,uri.toString()).apply();else mobileStore.setPreviewUri(voice.id,uri.toString());currentAudioUri=uri;runOnUiThread(()->{startPlayback(uri);setStatus("试听已生成并播放。",false);refreshStudioVoices(voice.id);});return;}
-                Uri saved=saveAudio(audio,format,voice.name,text);record=running;record.uri=saved.toString();record.fileName=displayName(saved);record.status="completed";record.usage=body.optJSONObject("usage")==null?"":body.optJSONObject("usage").toString();record.size=audio.length;record.elapsedMs=System.currentTimeMillis()-startedAt;record.durationMs=audioDuration(saved);mobileStore.addGeneration(record);currentAudioUri=saved;
-                runOnUiThread(()->{showResult(saved,format,audio.length);if(instant)setStatus("试听已生成并播放，同时保存到最近版本。",false);loadRecentVersions();notifyGenerationDone("声屿 · 音频生成完成",voice.name+" 的音频已保存到最近版本。");});
+                if(previewOnly){Uri uri=savePreviewAudio(audio,format,voice.id);if(voice.id.startsWith("system-"))getPreferencesStore().edit().putString("preview_"+voice.id,uri.toString()).apply();else if(!activityDestroyed){try{mobileStore.setPreviewUri(voice.id,uri.toString());}catch(Exception ignored){}}runIfAlive(()->{currentAudioUri=uri;currentAudioFormat=format;startPlayback(uri);setStatus("试听已生成并播放。",false);refreshStudioVoices(voice.id);});return;}
+                Uri saved=saveAudio(audio,format,voice.name,text);record=running;record.uri=saved.toString();record.fileName=displayName(saved);record.status="completed";record.usage=body.optJSONObject("usage")==null?"":body.optJSONObject("usage").toString();record.size=audio.length;record.elapsedMs=System.currentTimeMillis()-startedAt;record.durationMs=audioDuration(saved);safeAddGeneration(record);
+                runIfAlive(()->{currentAudioUri=saved;showResult(saved,format,audio.length);if(instant)setStatus("试听已生成并播放，同时保存到最近版本。",false);loadRecentVersions();notifyGenerationDone("声屿 · 音频生成完成",voice.name+" 的音频已保存到最近版本。");});
             }catch(Exception error){
-                if(!previewOnly){MobileStore.Generation failed=running;failed.status="failed";failed.error=errorMessage(error);failed.elapsedMs=System.currentTimeMillis()-startedAt;mobileStore.addGeneration(failed);}runOnUiThread(()->{setStatus(errorMessage(error),true);loadRecentVersions();});
-            }finally{runOnUiThread(()->setBusy(false,null));}
+                if(!previewOnly){MobileStore.Generation failed=running;failed.status="failed";failed.error=errorMessage(error);failed.elapsedMs=System.currentTimeMillis()-startedAt;safeAddGeneration(failed);}runIfAlive(()->{setStatus(errorMessage(error),true);loadRecentVersions();});
+            }finally{runIfAlive(()->setBusy(false,null));}
         });
     }
 
@@ -2780,7 +3080,17 @@ public class MainActivity extends Activity {
     }
 
     private String modelForVoice(VoiceCatalog.VoiceOption voice){return "design".equals(voice.kind)?"mimo-v2.5-tts-voicedesign":"clone".equals(voice.kind)?"mimo-v2.5-tts-voiceclone":"mimo-v2.5-tts";}
-    private String cloneVoiceDataUrl(Uri uri)throws Exception{Uri previous=cloneSampleUri;try{cloneSampleUri=uri;return cloneVoiceDataUrl();}finally{cloneSampleUri=previous;}}
+    private String cloneVoiceDataUrl(Uri uri)throws Exception{
+        byte[] bytes = readAllBytes(uri);
+        if (bytes.length == 0 || ((bytes.length + 2L) / 3L) * 4L > MAX_CLONE_BASE64_BYTES) {
+            throw new IllegalArgumentException("克隆样本转换为 Base64 后不能超过 10 MB。");
+        }
+        String mime;
+        if (isWav(bytes)) mime = "audio/wav";
+        else if (isMp3(bytes)) mime = "audio/mpeg";
+        else throw new IllegalArgumentException("克隆样本仅支持真实的 MP3 或 WAV 文件。");
+        return "data:" + mime + ";base64," + Base64.encodeToString(bytes, Base64.NO_WRAP);
+    }
 
     private Uri savePreviewAudio(byte[] bytes,String format,String voiceId)throws Exception{
         File dir=new File(getFilesDir(),"previews");if(!dir.exists()&&!dir.mkdirs())throw new IOException("无法创建试听缓存目录。");File file=new File(dir,safeName(voiceId)+("mp3".equals(format)?".mp3":".wav"));try(OutputStream output=new java.io.FileOutputStream(file)){output.write(bytes);}return Uri.fromFile(file);
@@ -2907,6 +3217,7 @@ public class MainActivity extends Activity {
     }
 
     private HttpResult request(String url, String method, String key, String body) throws Exception {
+        assertPublicHost(url);
         HttpURLConnection connection = (HttpURLConnection) new URL(url).openConnection();
         connection.setInstanceFollowRedirects(false);
         try {
@@ -2975,6 +3286,8 @@ public class MainActivity extends Activity {
     }
 
     private void showResultMetadata(String format,int bytes){
+        currentAudioFormat = format == null || format.isEmpty() ? "wav" : format;
+        if (currentResultCard != null) currentResultCard.setVisibility(View.VISIBLE);
         resultTitle.setText(R.string.result_saved);
         resultMeta.setText(String.format(Locale.getDefault(), "%s · %.2f MB", format.toUpperCase(Locale.ROOT), bytes / 1024f / 1024f));
         playButton.setEnabled(true);
@@ -3021,6 +3334,7 @@ public class MainActivity extends Activity {
 
     private void togglePlayback() {
         if (currentAudioUri == null && player == null) return;
+        if (player != null && !playerPrepared) return;
         if (player != null && player.isPlaying()) {
             player.pause();
             handler.removeCallbacks(playerProgressTick);
@@ -3040,19 +3354,26 @@ public class MainActivity extends Activity {
     private void startPlayback(Uri uri) {
         stopAllPlayback();
         currentAudioUri = uri;
+        playerPrepared = false;
         playButton.setEnabled(false);
         stopPreviewButton.setVisibility(View.VISIBLE);
         if (playerBar != null) {
             playerBar.setVisibility(View.VISIBLE);
+            playerBarPlayPause.setEnabled(false);
             playerBarPlayPause.setText(R.string.pause_audio);
             playerBarTime.setText("0:00 / 0:00");
+            playerBarSeekbar.setEnabled(false);
             playerBarSeekbar.setProgress(0);
         }
         player = new MediaPlayer();
         try {
             player.setDataSource(this, uri);
             player.setOnPreparedListener(mediaPlayer -> {
+                if (activityDestroyed || player != mediaPlayer) return;
+                playerPrepared = true;
                 playButton.setEnabled(true);
+                if (playerBarPlayPause != null) playerBarPlayPause.setEnabled(true);
+                if (playerBarSeekbar != null) playerBarSeekbar.setEnabled(true);
                 applyPlaybackSpeed();
                 mediaPlayer.start();
                 playButton.setText(R.string.pause_audio);
@@ -3064,8 +3385,13 @@ public class MainActivity extends Activity {
                 playButton.setText(R.string.play_audio);
                 releasePlayer();
             });
+            player.setOnErrorListener((mp, what, extra) -> {
+                releasePlayer();
+                setStatus("音频播放出错，请确认文件未被外部删除。", true);
+                return true;
+            });
             player.prepareAsync();
-        } catch (IOException error) {
+        } catch (Exception error) {
             releasePlayer();
             playButton.setEnabled(false);
             setStatus("音频已保存，但播放器无法打开它。", true);
@@ -3110,8 +3436,9 @@ public class MainActivity extends Activity {
 
     private void releasePlayer() {
         handler.removeCallbacks(playerProgressTick);
+        playerPrepared = false;
         if (player != null) {
-            player.release();
+            try { player.release(); } catch (Exception ignored) {}
             player = null;
         }
         if (stopPreviewButton != null) stopPreviewButton.setVisibility(View.GONE);
@@ -3122,6 +3449,7 @@ public class MainActivity extends Activity {
     private void stopAllPlayback() {
         releasePlayer();
         if (streamingActive || streamTrack != null || activeStreamConnection != null) {
+            streamSessionId.incrementAndGet();
             streamingActive = false;
             releaseStream();
             if (instantPreviewButton != null) instantPreviewButton.setText(R.string.instant_preview);
@@ -3175,15 +3503,43 @@ public class MainActivity extends Activity {
         } catch (Exception ignored) { }
     }
 
+    private static String optNonNull(JSONObject o, String key, String fallback) {
+        if (o == null || o.isNull(key)) return fallback;
+        String value = o.optString(key, fallback);
+        return value == null ? fallback : value;
+    }
+
+    private void runIfAlive(Runnable action) {
+        runOnUiThread(() -> {
+            if (!activityDestroyed && !isFinishing() && !isDestroyed()) {
+                action.run();
+            }
+        });
+    }
+
+    private void safeAddGeneration(MobileStore.Generation g) {
+        if (activityDestroyed || mobileStore == null) return;
+        try { mobileStore.addGeneration(g); } catch (Exception ignored) {}
+    }
+
+    private void safeRemoveGeneration(String id) {
+        if (activityDestroyed || mobileStore == null) return;
+        try { mobileStore.removeGeneration(id); } catch (Exception ignored) {}
+    }
+
     @Override
     protected void onDestroy() {
+        activityDestroyed = true;
+        streamSessionId.incrementAndGet();
         streamingActive=false;releaseStream();
         stopRecordTimer();
-        if(wavRecorder!=null&&wavRecorder.isRecording()){try{wavRecorder.stop();}catch(Exception ignored){}}
+        if(wavRecorder!=null&&wavRecorder.isRecording()){
+            final WavRecorder active=wavRecorder;
+            new Thread(()->{try{active.stop();}catch(Exception ignored){}},"shengyu-recorder-stop").start();
+        }
         if(pendingProjectSave!=null){handler.removeCallbacks(pendingProjectSave);pendingProjectSave.run();}
         releasePlayer();
         executor.shutdownNow();
-        if (mobileStore != null) mobileStore.close();
         super.onDestroy();
     }
 
@@ -3204,7 +3560,11 @@ public class MainActivity extends Activity {
 
         void setApiKey(String value) throws Exception {
             Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
-            cipher.init(Cipher.ENCRYPT_MODE, getOrCreateKey());
+            try {
+                cipher.init(Cipher.ENCRYPT_MODE, getOrCreateKey(false));
+            } catch (Exception broken) {
+                cipher.init(Cipher.ENCRYPT_MODE, getOrCreateKey(true));
+            }
             byte[] encrypted = cipher.doFinal(value.getBytes(StandardCharsets.UTF_8));
             preferences.edit()
                 .putString(CIPHER_TEXT, Base64.encodeToString(encrypted, Base64.NO_WRAP))
@@ -3217,7 +3577,7 @@ public class MainActivity extends Activity {
             String iv = preferences.getString(IV, "");
             if (encrypted.isEmpty() || iv.isEmpty()) return "";
             Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
-            cipher.init(Cipher.DECRYPT_MODE, getOrCreateKey(), new GCMParameterSpec(128, Base64.decode(iv, Base64.DEFAULT)));
+            cipher.init(Cipher.DECRYPT_MODE, getOrCreateKey(false), new GCMParameterSpec(128, Base64.decode(iv, Base64.DEFAULT)));
             return new String(cipher.doFinal(Base64.decode(encrypted, Base64.DEFAULT)), StandardCharsets.UTF_8);
         }
 
@@ -3225,10 +3585,20 @@ public class MainActivity extends Activity {
             preferences.edit().remove(CIPHER_TEXT).remove(IV).apply();
         }
 
-        private SecretKey getOrCreateKey() throws Exception {
+        private SecretKey getOrCreateKey(boolean reset) throws Exception {
             KeyStore keyStore = KeyStore.getInstance(KEYSTORE);
             keyStore.load(null);
-            if (keyStore.containsAlias(ALIAS)) return ((KeyStore.SecretKeyEntry) keyStore.getEntry(ALIAS, null)).getSecretKey();
+            if (reset && keyStore.containsAlias(ALIAS)) {
+                try { keyStore.deleteEntry(ALIAS); } catch (Exception ignored) {}
+            }
+            if (!reset && keyStore.containsAlias(ALIAS)) {
+                KeyStore.Entry entry = keyStore.getEntry(ALIAS, null);
+                if (entry instanceof KeyStore.SecretKeyEntry) {
+                    SecretKey existing = ((KeyStore.SecretKeyEntry) entry).getSecretKey();
+                    if (existing != null) return existing;
+                }
+                try { keyStore.deleteEntry(ALIAS); } catch (Exception ignored) {}
+            }
             KeyGenerator generator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, KEYSTORE);
             generator.init(new KeyGenParameterSpec.Builder(ALIAS, KeyProperties.PURPOSE_ENCRYPT | KeyProperties.PURPOSE_DECRYPT)
                 .setBlockModes(KeyProperties.BLOCK_MODE_GCM)

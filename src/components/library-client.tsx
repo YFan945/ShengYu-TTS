@@ -70,15 +70,19 @@ export function LibraryClient() {
     setRemoving(null);
     setRemoveNeedsForce(false);
     if (!item) return;
-    const response = await fetch(`/api/voices/${item.id}${removeNeedsForce ? "?force=true" : ""}`, { method: "DELETE" });
-    if (response.status === 409) {
-      setRemoving(item);
-      setRemoveNeedsForce(true);
-      return;
+    try {
+      const response = await fetch(`/api/voices/${item.id}${removeNeedsForce ? "?force=true" : ""}`, { method: "DELETE" });
+      if (response.status === 409) {
+        setRemoving(item);
+        setRemoveNeedsForce(true);
+        return;
+      }
+      const body = await response.json().catch(() => ({}));
+      setMessage(response.ok ? "音色已删除" : body.error || "删除失败");
+      await load();
+    } catch {
+      setMessage("网络异常，删除音色失败");
     }
-    const body = await response.json().catch(() => ({}));
-    setMessage(response.ok ? "音色已删除" : body.error || "删除失败");
-    await load();
   }
 
   async function favorite(item: VoiceAssetDto) {
@@ -116,15 +120,19 @@ export function LibraryClient() {
 
   async function saveEdit() {
     if (!editing || !editName.trim()) return;
-    const response = await fetch(`/api/voices/${editing.id}`, {
-      method: "PATCH",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ name: editName, description: editDescription, tags: editTags }),
-    });
-    const body = await response.json().catch(() => ({}));
-    setMessage(response.ok ? "音色名称、标签和备注已更新" : body.error || "修改失败");
-    if (response.ok) setEditing(null);
-    await load();
+    try {
+      const response = await fetch(`/api/voices/${editing.id}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ name: editName, description: editDescription, tags: editTags }),
+      });
+      const body = await response.json().catch(() => ({}));
+      setMessage(response.ok ? "音色名称、标签和备注已更新" : body.error || "修改失败");
+      if (response.ok) setEditing(null);
+      await load();
+    } catch {
+      setMessage("网络异常，音色修改失败");
+    }
   }
 
   const availableTags = useMemo(() => {

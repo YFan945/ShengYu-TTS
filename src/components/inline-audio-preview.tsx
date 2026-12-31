@@ -18,12 +18,20 @@ export function InlineAudioPreview({ request, disabled = false, label = "即时�
   const [error, setError] = useState("");
   const audio = useRef<HTMLAudioElement>(null);
   const abortRef = useRef<AbortController | null>(null);
+  const playTimerRef = useRef<number | null>(null);
+  const clearPlayTimer = () => {
+    if (playTimerRef.current !== null) {
+      window.clearTimeout(playTimerRef.current);
+      playTimerRef.current = null;
+    }
+  };
 
   useEffect(() => () => { if (url) URL.revokeObjectURL(url); }, [url]);
-  useEffect(() => () => { abortRef.current?.abort(); }, []);
+  useEffect(() => () => { clearPlayTimer(); abortRef.current?.abort(); }, []);
 
   // 描述词或克隆样本变更时清空旧试听缓存，确保“即时试听”反映最新输入。
   useEffect(() => {
+    clearPlayTimer();
     abortRef.current?.abort();
     abortRef.current = null;
     if (audio.current) {
@@ -38,7 +46,11 @@ export function InlineAudioPreview({ request, disabled = false, label = "即时�
 
   async function preview() {
     setError("");
-    if (url && audio.current) { await playExclusiveAudio(audio.current); return; }
+    if (url && audio.current) {
+      try { await playExclusiveAudio(audio.current); } catch { setError("播放失败，请重试"); }
+      return;
+    }
+    clearPlayTimer();
     abortRef.current?.abort();
     const controller = new AbortController();
     abortRef.current = controller;
@@ -56,18 +68,26 @@ export function InlineAudioPreview({ request, disabled = false, label = "即时�
       }
       setUrl(next);
       notifyAudioComplete("试听生成完成", "试听音频已就绪。");
-      setTimeout(() => { if (audio.current) void playExclusiveAudio(audio.current); }, 20);
+      playTimerRef.current = window.setTimeout(() => {
+        playTimerRef.current = null;
+        if (audio.current) {
+          void playExclusiveAudio(audio.current).catch(() => setError("播放失败，请重试"));
+        }
+      }, 20);
     } catch (reason) {
       if (!(reason instanceof DOMException && reason.name === "AbortError")) {
         setError(reason instanceof Error ? reason.message : "试听生成失败");
       }
     } finally {
-      if (abortRef.current === controller) abortRef.current = null;
-      setBusy(false);
+      if (abortRef.current === controller) {
+        abortRef.current = null;
+        setBusy(false);
+      }
     }
   }
 
   function close() {
+    clearPlayTimer();
     abortRef.current?.abort();
     abortRef.current = null;
     audio.current?.pause();

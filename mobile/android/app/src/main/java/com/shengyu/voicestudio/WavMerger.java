@@ -63,6 +63,7 @@ final class WavMerger {
         for (int i = 0; i < items.size(); i++) {
             SegmentBytes item = items.get(i);
             short[] mono = parseAndResample(item.wavBytes, targetRate);
+            normalizeAndFadeSegment(mono, targetRate);
             parsed.add(new Parsed(mono, item.pauseMs));
             if (mono.length > MAX_MERGED_AUDIO_BYTES / 2 - totalSamples) throw new IOException("拼接音频超过大小限制。");
             totalSamples += mono.length;
@@ -72,15 +73,19 @@ final class WavMerger {
         }
 
         if (totalSamples > MAX_MERGED_AUDIO_BYTES / 2) throw new IOException("拼接音频超过大小限制。");
-        byte[] pcm = new byte[totalSamples * 2];
+        int pcmBytes = totalSamples * 2;
+        byte[] wav = new byte[44 + pcmBytes];
+        writeWavHeader(wav, pcmBytes, targetRate);
         List<Long> startsMs = new ArrayList<>(), endsMs = new ArrayList<>();
         int cursor = 0;
         for (int i = 0; i < parsed.size(); i++) {
             Parsed part = parsed.get(i);
+            parsed.set(i, null);
             startsMs.add(Math.round(cursor * 1000.0 / targetRate));
             for (short s : part.samples) {
-                pcm[cursor * 2] = (byte) (s & 0xff);
-                pcm[cursor * 2 + 1] = (byte) ((s >>> 8) & 0xff);
+                int pos = 44 + cursor * 2;
+                wav[pos] = (byte) (s & 0xff);
+                wav[pos + 1] = (byte) ((s >>> 8) & 0xff);
                 cursor++;
             }
             endsMs.add(Math.round(cursor * 1000.0 / targetRate));
@@ -88,7 +93,35 @@ final class WavMerger {
                 cursor += Math.round((targetRate * (long) part.pauseMs) / 1000f);
             }
         }
-        return new Result(wrapWav(pcm, targetRate), startsMs, endsMs);
+        return new Result(wav, startsMs, endsMs);
+    }
+
+    /** 与 Web/桌面端一致：RMS 响度均衡（目标约 -16 dBFS，带峰值限幅）+ 8ms 首尾淡变防爆音。 */
+    private static void normalizeAndFadeSegment(short[] samples, int sampleRate) {
+        if (samples.length == 0) return;
+        double sumSq = 0.0;
+        int peak = 0;
+        for (short s : samples) {
+            int abs = Math.abs((int) s);
+            if (abs > peak) peak = abs;
+            sumSq += (double) s * s;
+        }
+        double rms = Math.sqrt(sumSq / samples.length);
+        double gain = 1.0;
+        if (rms > 60.0 && peak > 0) {
+            double targetRms = 0.158 * 32767.0;
+            gain = Math.min(4.0, targetRms / rms);
+            double maxPeak = 0.96 * 32767.0;
+            if (peak * gain > maxPeak) gain = maxPeak / peak;
+        }
+        int fade = Math.min(Math.round(sampleRate * 0.008f), samples.length / 2);
+        for (int i = 0; i < samples.length; i++) {
+            double env = 1.0;
+            if (fade > 0 && i < fade) env = (double) i / fade;
+            else if (fade > 0 && i >= samples.length - fade) env = (double) (samples.length - 1 - i) / fade;
+            long scaled = Math.round(samples[i] * gain * env);
+            samples[i] = (short) Math.max(Short.MIN_VALUE, Math.min(Short.MAX_VALUE, scaled));
+        }
     }
 
     static short[] parseAndResample(byte[] bytes, int targetRate) throws IOException {
@@ -143,26 +176,24 @@ final class WavMerger {
         return resampled;
     }
 
-    private static byte[] wrapWav(byte[] pcm, int sampleRate) throws IOException {
-        ByteArrayOutputStream out = new ByteArrayOutputStream(44 + pcm.length);
-        out.write("RIFF".getBytes(StandardCharsets.US_ASCII));
-        writeLe32(out, 36 + pcm.length);
-        out.write("WAVEfmt ".getBytes(StandardCharsets.US_ASCII));
-        writeLe32(out, 16);
-        writeLe16(out, 1);
-        writeLe16(out, 1);
-        writeLe32(out, sampleRate);
-        writeLe32(out, sampleRate * 2);
-        writeLe16(out, 2);
-        writeLe16(out, 16);
-        out.write("data".getBytes(StandardCharsets.US_ASCII));
-        writeLe32(out, pcm.length);
-        out.write(pcm);
-        return out.toByteArray();
+    private static void writeWavHeader(byte[] wav, int pcmBytes, int sampleRate) {
+        writeAscii(wav, 0, "RIFF");
+        putLe32(wav, 4, 36 + pcmBytes);
+        writeAscii(wav, 8, "WAVEfmt ");
+        putLe32(wav, 16, 16);
+        putLe16(wav, 20, 1);
+        putLe16(wav, 22, 1);
+        putLe32(wav, 24, sampleRate);
+        putLe32(wav, 28, sampleRate * 2);
+        putLe16(wav, 32, 2);
+        putLe16(wav, 34, 16);
+        writeAscii(wav, 36, "data");
+        putLe32(wav, 40, pcmBytes);
     }
 
     private static int leShort(byte[] b, int o) { return (b[o] & 0xff) | ((b[o + 1] & 0xff) << 8); }
     private static int leInt(byte[] b, int o) { return (b[o] & 0xff) | ((b[o + 1] & 0xff) << 8) | ((b[o + 2] & 0xff) << 16) | ((b[o + 3] & 0xff) << 24); }
-    private static void writeLe16(ByteArrayOutputStream out, int v) { out.write(v & 0xff); out.write((v >>> 8) & 0xff); }
-    private static void writeLe32(ByteArrayOutputStream out, int v) { out.write(v & 0xff); out.write((v >>> 8) & 0xff); out.write((v >>> 16) & 0xff); out.write((v >>> 24) & 0xff); }
+    private static void writeAscii(byte[] dst, int o, String s) { for (int i = 0; i < s.length(); i++) dst[o + i] = (byte) s.charAt(i); }
+    private static void putLe16(byte[] dst, int o, int v) { dst[o] = (byte) (v & 0xff); dst[o + 1] = (byte) ((v >>> 8) & 0xff); }
+    private static void putLe32(byte[] dst, int o, int v) { dst[o] = (byte) (v & 0xff); dst[o + 1] = (byte) ((v >>> 8) & 0xff); dst[o + 2] = (byte) ((v >>> 16) & 0xff); dst[o + 3] = (byte) ((v >>> 24) & 0xff); }
 }

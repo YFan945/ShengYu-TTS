@@ -385,8 +385,15 @@ export function StudioClient() {
   }, []);
 
   useEffect(() => () => {
+    stopBatch.current = true;
+    previewAbort.current?.abort();
+    segmentAbort.current?.abort();
     if (pcmDoneTimer.current !== null) window.clearTimeout(pcmDoneTimer.current);
+    void stopPcmPlayback(playback.current);
   }, []);
+
+  const activeProjectIdRef = useRef<string | null>(null);
+  useEffect(() => { activeProjectIdRef.current = project?.id ?? null; }, [project?.id]);
 
   const saveDraft = useCallback(async () => {
     if (!project) return true;
@@ -400,13 +407,14 @@ export function StudioClient() {
     };
     const digest = JSON.stringify(payload);
     const save = draftQueue.current.then(async () => {
-      if (digest === lastSavedDigest.current) return true;
+      if (digest === lastSavedDigest.current || activeProjectIdRef.current !== payload.id) return true;
       try {
         const response = await fetch(`/api/projects/${project.id}`, {
           method: "PATCH",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify(payload),
         });
+        if (activeProjectIdRef.current !== payload.id) return true;
         if (!response.ok) {
           const error = await response.json().catch(() => null);
           throw new Error(error?.error || "无法保存草稿");
@@ -416,6 +424,7 @@ export function StudioClient() {
         setProjects((list) => list.map((item) => item.id === project.id ? { ...item, ...payload, updatedAt: Date.now() } : item));
         return true;
       } catch (error) {
+        if (activeProjectIdRef.current !== payload.id) return true;
         setSaveError(error instanceof Error ? error.message : "无法保存草稿");
         return false;
       }
@@ -473,20 +482,31 @@ export function StudioClient() {
 
   async function confirmDeleteProject() {
     setDeletingProject(false);
-    if (!project || projects.length <= 1) return;
+    if (!project || projects.length <= 1 || projectTransition.current || busy || batchRunning || generatingSegmentId || mergingSegments) return;
+    const doomedId = project.id;
+    projectTransition.current = true;
+    setChangingProject(true);
     try {
-      const response = await fetch(`/api/projects/${project.id}`, { method: "DELETE" });
+      await draftQueue.current.catch(() => undefined);
+      const response = await fetch(`/api/projects/${doomedId}`, { method: "DELETE" });
       if (!response.ok) {
         const body = await response.json().catch(() => ({}));
         setMessage(body.error || "删除项目失败");
         return;
       }
-      const remaining = projects.filter((item) => item.id !== project.id);
+      const remaining = projects.filter((item) => item.id !== doomedId);
       setProjects(remaining);
-      if (remaining[0]) applyProject(remaining[0], voices, false);
+      if (remaining[0]) {
+        activeProjectIdRef.current = remaining[0].id;
+        applyProject(remaining[0], voices, false);
+      }
+      setSaveError("");
       setMessage("项目已删除，已生成历史记录不受影响。");
     } catch {
       setMessage("网络异常，删除项目失败。");
+    } finally {
+      projectTransition.current = false;
+      setChangingProject(false);
     }
   }
 
@@ -549,12 +569,14 @@ export function StudioClient() {
     if (busy || projectTransition.current || batchRunning || generatingSegmentId || mergingSegments || !selectedVoice || !activeText) return;
     const activeVoice = (override?.voiceAssetId && voices.find((v) => v.id === override.voiceAssetId)) || selectedVoice;
     recordRecentVoice(activeVoice.id);
-    if (pcmDoneTimer.current !== null) { window.clearTimeout(pcmDoneTimer.current); pcmDoneTimer.current = null; }
     setBusy(true);
-    if (streaming || autoPlay) setInstantActive(true);
     setMessage(streaming ? "正在建立低延迟音频流…" : autoPlay ? "正在生成完整试听…" : "正在合成这段声音…");
     try {
-      if (streaming || autoPlay) await stopActiveAudio();
+      if (streaming || autoPlay) {
+        if (pcmDoneTimer.current !== null) { window.clearTimeout(pcmDoneTimer.current); pcmDoneTimer.current = null; }
+        await stopActiveAudio();
+        setInstantActive(true);
+      }
       const body = {
         projectId: project?.id,
         voiceAssetId: activeVoice.id,
@@ -575,6 +597,7 @@ export function StudioClient() {
         if (!response.ok) throw new Error(value.error || "生成失败");
         const created = value as GenerationDto;
         setResults((items) => [created, ...items]);
+        setTotalResults((n) => n + 1);
         setSelected((ids) => [created.id, ...ids].slice(0, 2));
         if (created.audioUrl) {
           const track = toDockTrack(created, 1);
@@ -609,6 +632,7 @@ export function StudioClient() {
           if (event.type === "audio") playPcm16Chunk(event.data, playback.current);
           if (event.type === "done") {
             setResults((items) => [event.generation, ...items]);
+            setTotalResults((n) => n + 1);
             setSelected((ids) => [event.generation.id, ...ids].slice(0, 2));
             if (event.generation.audioUrl) dock.loadTrack(toDockTrack(event.generation, 1));
             setMessage("试听完成，WAV 已保存。");
@@ -702,6 +726,7 @@ export function StudioClient() {
         if (stopBatch.current) break;
         setBatchProgress("正在处理 " + (processed + 1) + " / " + pending.length + " · 脚本第 " + (segments.indexOf(seg) + 1) + " 段");
         const result = await generateSingleSegment(seg, false);
+        if (stopBatch.current && !result) break;
         if (result) succeeded += 1;
         processed += 1;
       }
@@ -745,6 +770,7 @@ export function StudioClient() {
       }
       const merged = await response.json() as GenerationDto;
       setResults((items) => [merged, ...items]);
+      setTotalResults((n) => n + 1);
       setSelected((ids) => [merged.id, ...ids].slice(0, 2));
       if (merged.audioUrl) {
         dock.loadTrack(toDockTrack(merged, 1));
@@ -821,6 +847,8 @@ export function StudioClient() {
       showDesignFeedback({ tone: "success", text: "设计音色已成功保存到音色库。" });
       await loadVoices(body.id);
       setVoiceId(body.id);
+    } catch (error) {
+      showDesignFeedback({ tone: "warning", text: error instanceof Error ? error.message : "网络异常，设计音色保存失败，请重试。" });
     } finally {
       designSaveGuard.current = false;
       setDesignSaving(false);
@@ -895,6 +923,11 @@ export function StudioClient() {
     dock.setComparePair(comparison.map((item, idx) => toDockTrack(item, idx + 1)));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [comparison]);
+
+  useEffect(() => () => {
+    dock.setComparePair([]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   const hasText = Boolean(text.trim());
   const designInvalid = !composedPrompt.trim() || /混响|回声|EQ|压缩/i.test(composedPrompt);

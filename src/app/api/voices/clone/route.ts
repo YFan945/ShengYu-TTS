@@ -50,7 +50,14 @@ export const POST = localApi(async function POST(request: Request) {
     return NextResponse.json({ error: error instanceof Error ? error.message : "样本无效" }, { status: 400 });
   }
 
-  const signature = cloneVoiceSignature(bytes, { name, description, previewText });
+  const normalizedName = normalizeVoiceText(name).slice(0, 80);
+  const normalizedDescription = normalizeVoiceText(description).slice(0, 800);
+  const normalizedPreviewText = normalizeVoiceText(previewText);
+  const signature = cloneVoiceSignature(bytes, {
+    name: normalizedName,
+    description: normalizedDescription,
+    previewText: normalizedPreviewText,
+  });
   const existing = await db.select({
     id: voiceAssets.id,
     name: voiceAssets.name,
@@ -85,10 +92,10 @@ export const POST = localApi(async function POST(request: Request) {
     samplePath = await saveVoiceSample(id, `sample${kind.extension}`, bytes);
     const now = Date.now();
     db.transaction((tx) => {
-      tx.insert(voiceAssets).values({ id, kind: "clone", name: normalizeVoiceText(name).slice(0, 80), description: normalizeVoiceText(description).slice(0, 800), samplePath, mimeType: kind.mime, authorized: true, favorite: false, origin: "user", language: "zh", gender: "neutral", tagsJson: JSON.stringify(tags), previewText: normalizeVoiceText(previewText), protected: false, createdAt: now, updatedAt: now }).run();
+      tx.insert(voiceAssets).values({ id, kind: "clone", name: normalizedName, description: normalizedDescription, samplePath, mimeType: kind.mime, authorized: true, favorite: false, origin: "user", language: "zh", gender: "neutral", tagsJson: JSON.stringify(tags), previewText: normalizedPreviewText, protected: false, createdAt: now, updatedAt: now }).run();
       tx.insert(consentRecords).values({ id: crypto.randomUUID(), voiceAssetId: id, statementVersion: "voice-consent-v1", confirmedAt: now }).run();
     });
-    return NextResponse.json({ id, kind: "clone", name, description, tags, mimeType: kind.mime, authorized: true, createdAt: now }, { status: 201 });
+    return NextResponse.json({ id, kind: "clone", name: normalizedName, description: normalizedDescription, tags, mimeType: kind.mime, authorized: true, createdAt: now }, { status: 201 });
   } catch (error) {
     await deleteDataFile(samplePath);
     return NextResponse.json({ error: error instanceof Error ? error.message : "保存克隆音色失败" }, { status: 500 });

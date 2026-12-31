@@ -41,7 +41,12 @@ export const POST = localApi(async function POST(request: Request) {
   if (request.signal.aborted) disconnect();
 
   const send = (controller: ReadableStreamDefaultController, event: StreamEvent) => {
-    if (!clientGone) controller.enqueue(encoder.encode(`${JSON.stringify(event)}\n`));
+    if (clientGone) return;
+    try {
+      controller.enqueue(encoder.encode(`${JSON.stringify(event)}\n`));
+    } catch {
+      disconnect();
+    }
   };
 
   const stream = new ReadableStream({
@@ -59,16 +64,17 @@ export const POST = localApi(async function POST(request: Request) {
           buffers.push(Buffer.from(data, "base64"));
           send(controller, { type: "audio", data });
         }
+        if (clientGone) return;
         if (!buffers.length) throw new MimoApiError("流式响应结束，但没有收到音频数据。", 502);
         const wav = pcm16ToWav(Buffer.concat(buffers));
         const audioPath = await saveGeneratedAudio(id, wav, "pcm16");
         await updateGeneration(id, { status: "completed", audioPath, durationMs: wavDurationMs(wav), elapsedMs: Date.now() - startedAt });
+        saved = true;
         const row = await getGeneration(id);
         if (!row) throw new Error("生成记录写入失败");
-        saved = true;
         send(controller, { type: "done", generation: toGenerationDto(row) });
       } catch (error) {
-        if (clientGone) return;
+        if (clientGone || saved) return;
         const message = error instanceof Error ? error.message : "流式生成失败";
         await updateGeneration(id, { status: "failed", error: message, elapsedMs: Date.now() - startedAt });
         send(controller, { type: "error", message, code: error instanceof MimoApiError ? error.status : 500 });
@@ -76,9 +82,11 @@ export const POST = localApi(async function POST(request: Request) {
         request.signal.removeEventListener("abort", disconnect);
         releaseOnce();
         if (clientGone && !saved) {
-          await updateGeneration(id, { status: "failed", error: "客户端中断了本次生成", elapsedMs: Date.now() - startedAt });
+          await updateGeneration(id, { status: "failed", error: "客户端中断了本次生成", elapsedMs: Date.now() - startedAt }).catch(() => undefined);
         }
-        if (!clientGone) controller.close();
+        if (!clientGone) {
+          try { controller.close(); } catch { /* stream already closed */ }
+        }
       }
     },
     cancel() {

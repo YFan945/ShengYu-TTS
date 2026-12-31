@@ -86,6 +86,16 @@ final class WorkspaceArchive {
         return exported;
     }
 
+    private static String optNonNullString(JSONObject o, String key) {
+        return optNonNullString(o, key, "");
+    }
+
+    private static String optNonNullString(JSONObject o, String key, String fallback) {
+        if (o == null || o.isNull(key)) return fallback;
+        String value = o.optString(key, fallback);
+        return value == null ? fallback : value;
+    }
+
     static void exportZip(OutputStream target, MobileStore store, ContentResolver resolver, SharedPreferences preferences) throws Exception {
         JSONObject manifest = store.exportJson();
         JSONArray generations = manifest.getJSONArray("generations");
@@ -93,34 +103,43 @@ final class WorkspaceArchive {
         try (ZipOutputStream zip = new ZipOutputStream(target)) {
             for (int i = 0; i < generations.length(); i++) {
                 JSONObject item = generations.getJSONObject(i);
-                String uri = item.optString("uri");
+                String uri = optNonNullString(item, "uri");
                 if (uri.isEmpty()) continue;
-                String path = "audio/" + safe(item.optString("id")) + "." + item.optString("format", "wav");
-                addUri(zip, path, Uri.parse(uri), resolver);
-                item.put("archiveAudioPath", path);
+                String fmt = "mp3".equalsIgnoreCase(optNonNullString(item, "format", "wav")) ? "mp3" : "wav";
+                String path = "audio/" + safe(optNonNullString(item, "id")) + "." + fmt;
+                try {
+                    addUri(zip, path, Uri.parse(uri), resolver);
+                    item.put("archiveAudioPath", path);
+                } catch (Exception ignored) { /* 外部已删除的单个音频不阻断整包备份 */ }
             }
             for (int i = 0; i < voices.length(); i++) {
                 JSONObject item = voices.getJSONObject(i);
-                String sample = item.optString("sampleUri");
+                String sample = optNonNullString(item, "sampleUri");
                 if (!sample.isEmpty()) {
                     String ext = sample.toLowerCase(Locale.ROOT).contains(".mp3") ? ".mp3" : ".wav";
-                    String path = "voices/" + safe(item.optString("id")) + ext;
-                    addUri(zip, path, Uri.parse(sample), resolver);
-                    item.put("archiveSamplePath", path);
+                    String path = "voices/" + safe(optNonNullString(item, "id")) + ext;
+                    try {
+                        addUri(zip, path, Uri.parse(sample), resolver);
+                        item.put("archiveSamplePath", path);
+                    } catch (Exception ignored) {}
                 }
-                String preview = item.optString("previewUri");
+                String preview = optNonNullString(item, "previewUri");
                 if (!preview.isEmpty()) {
-                    String path = "previews/" + safe(item.optString("id")) + ".wav";
-                    addUri(zip, path, Uri.parse(preview), resolver);
-                    item.put("archivePreviewPath", path);
+                    String path = "previews/" + safe(optNonNullString(item, "id")) + ".wav";
+                    try {
+                        addUri(zip, path, Uri.parse(preview), resolver);
+                        item.put("archivePreviewPath", path);
+                    } catch (Exception ignored) {}
                 }
             }
             JSONArray systemPreviews = new JSONArray();
             for (VoiceCatalog.VoiceOption voice : VoiceCatalog.system(preferences)) {
                 if (voice.previewUri.isEmpty()) continue;
                 String path = "system-previews/" + safe(voice.id) + ".wav";
-                addUri(zip, path, Uri.parse(voice.previewUri), resolver);
-                systemPreviews.put(new JSONObject().put("id", voice.id).put("path", path));
+                try {
+                    addUri(zip, path, Uri.parse(voice.previewUri), resolver);
+                    systemPreviews.put(new JSONObject().put("id", voice.id).put("path", path));
+                } catch (Exception ignored) {}
             }
             manifest.put("systemPreviews", systemPreviews);
             zip.putNextEntry(new ZipEntry("manifest.json"));
@@ -187,11 +206,11 @@ final class WorkspaceArchive {
                 for (int i = 0; i < generations.length(); i++) {
                     JSONObject item = generations.getJSONObject(i);
                     item.put("uri", "");
-                    String path = item.optString("archiveAudioPath");
+                    String path = optNonNullString(item, "archiveAudioPath");
                     if (path.isEmpty()) continue;
                     File audio = resolved(staging, path);
-                    if (audio.exists()) {
-                        Uri uri = restoredFiles.saveAudio(audio, item.optString("format", "wav"), item.optString("fileName"));
+                    if (audio.isFile()) {
+                        Uri uri = restoredFiles.saveAudio(audio, optNonNullString(item, "format", "wav"), optNonNullString(item, "fileName"));
                         item.put("uri", uri.toString());
                         item.put("size", audio.length());
                     }
@@ -203,12 +222,12 @@ final class WorkspaceArchive {
                     JSONObject item = voices.getJSONObject(i);
                     item.put("sampleUri", "");
                     item.put("previewUri", "");
-                    String sample = item.optString("archiveSamplePath");
+                    String sample = optNonNullString(item, "archiveSamplePath");
                     if (!sample.isEmpty() && resolved(staging, sample).isFile()) {
                         File restored = restoredFiles.savePrivate(resolved(staging, sample), new File(filesDir, "voices"));
                         item.put("sampleUri", Uri.fromFile(restored).toString());
                     }
-                    String preview = item.optString("archivePreviewPath");
+                    String preview = optNonNullString(item, "archivePreviewPath");
                     if (!preview.isEmpty() && resolved(staging, preview).isFile()) {
                         File restored = restoredFiles.savePrivate(resolved(staging, preview), new File(filesDir, "previews"));
                         item.put("previewUri", Uri.fromFile(restored).toString());
@@ -247,13 +266,13 @@ final class WorkspaceArchive {
             for (int i = 0; i < srcProjects.length(); i++) {
                 JSONObject p = srcProjects.getJSONObject(i);
                 outProjects.put(new JSONObject()
-                    .put("id", p.optString("id"))
-                    .put("title", p.optString("title", "桌面项目") + " · 恢复")
-                    .put("script", p.optString("script"))
-                    .put("defaultMode", p.optString("defaultMode", "preset"))
-                    .put("voiceId", p.optString("voiceAssetId"))
-                    .put("direction", p.optString("direction"))
-                    .put("segmentsJson", p.optString("segmentsJson"))
+                    .put("id", optNonNullString(p, "id"))
+                    .put("title", optNonNullString(p, "title", "桌面项目") + " · 恢复")
+                    .put("script", optNonNullString(p, "script"))
+                    .put("defaultMode", optNonNullString(p, "defaultMode", "preset"))
+                    .put("voiceId", optNonNullString(p, "voiceAssetId"))
+                    .put("direction", optNonNullString(p, "direction"))
+                    .put("segmentsJson", optNonNullString(p, "segmentsJson"))
                     .put("updatedAt", p.optLong("updatedAt", System.currentTimeMillis())));
             }
         }
@@ -265,36 +284,36 @@ final class WorkspaceArchive {
             for (int i = 0; i < srcVoices.length(); i++) {
                 JSONObject v = srcVoices.getJSONObject(i);
                 if (v.optBoolean("protected", false)) continue;
-                String samplePath = v.optString("samplePath");
-                String previewPath = v.optString("previewAudioPath");
+                String samplePath = optNonNullString(v, "samplePath");
+                String previewPath = optNonNullString(v, "previewAudioPath");
                 String sampleUri = "";
                 String previewUri = "";
                 if (!samplePath.isEmpty()) {
                     File file = resolved(staging, "files/" + samplePath);
-                    if (file.exists()) sampleUri = Uri.fromFile(restoredFiles.savePrivate(file, new File(filesDir, "voices"))).toString();
+                    if (file.isFile()) sampleUri = Uri.fromFile(restoredFiles.savePrivate(file, new File(filesDir, "voices"))).toString();
                 }
                 if (!previewPath.isEmpty()) {
                     File file = resolved(staging, "files/" + previewPath);
-                    if (file.exists()) previewUri = Uri.fromFile(restoredFiles.savePrivate(file, new File(filesDir, "previews"))).toString();
+                    if (file.isFile()) previewUri = Uri.fromFile(restoredFiles.savePrivate(file, new File(filesDir, "previews"))).toString();
                 }
                 StringBuilder tags = new StringBuilder();
                 try {
-                    JSONArray arr = new JSONArray(v.optString("tagsJson", "[]"));
-                    for (int t = 0; t < arr.length(); t++) { if (t > 0) tags.append(','); tags.append(arr.optString(t)); }
+                    JSONArray arr = new JSONArray(optNonNullString(v, "tagsJson", "[]"));
+                    for (int t = 0; t < arr.length(); t++) { if (t > 0) tags.append(','); tags.append(arr.isNull(t) ? "" : arr.optString(t)); }
                 } catch (Exception ignored) {}
                 outVoices.put(new JSONObject()
-                    .put("id", v.optString("id"))
-                    .put("kind", v.optString("kind", "design"))
+                    .put("id", optNonNullString(v, "id"))
+                    .put("kind", optNonNullString(v, "kind", "design"))
                     .put("origin", "user")
-                    .put("name", v.optString("name", "桌面音色") + " · 恢复")
-                    .put("description", v.optString("description"))
-                    .put("value", v.optString("description"))
+                    .put("name", optNonNullString(v, "name", "桌面音色") + " · 恢复")
+                    .put("description", optNonNullString(v, "description"))
+                    .put("value", optNonNullString(v, "description"))
                     .put("sampleUri", sampleUri)
                     .put("previewUri", previewUri)
-                    .put("language", v.optString("language", "zh"))
-                    .put("gender", v.optString("gender", "neutral"))
+                    .put("language", optNonNullString(v, "language", "zh"))
+                    .put("gender", optNonNullString(v, "gender", "neutral"))
                     .put("tags", tags.toString())
-                    .put("previewText", v.optString("previewText"))
+                    .put("previewText", optNonNullString(v, "previewText"))
                     .put("authorized", v.optBoolean("authorized", false))
                     .put("protected", false)
                     .put("favorite", v.optBoolean("favorite", false))
@@ -308,50 +327,52 @@ final class WorkspaceArchive {
         if (srcGenerations != null) {
             for (int i = 0; i < srcGenerations.length(); i++) {
                 JSONObject g = srcGenerations.getJSONObject(i);
-                String audioPath = g.optString("audioPath");
-                String format = g.optString("format", "wav");
+                String audioPath = optNonNullString(g, "audioPath");
+                String format = optNonNullString(g, "format", "wav");
                 String text = "";
                 String direction = "";
                 try {
-                    JSONObject input = new JSONObject(g.optString("inputJson", "{}"));
-                    text = input.optString("text");
-                    direction = input.optString("direction", input.optString("description"));
+                    JSONObject input = new JSONObject(optNonNullString(g, "inputJson", "{}"));
+                    text = optNonNullString(input, "text");
+                    direction = optNonNullString(input, "direction", optNonNullString(input, "description"));
                 } catch (Exception ignored) {}
                 String voiceName = "桌面音色";
                 String source = "user";
                 try {
-                    JSONObject snap = new JSONObject(g.optString("voiceSnapshotJson", "{}"));
-                    if (!snap.optString("name").isEmpty()) voiceName = snap.optString("name");
-                    if (!snap.optString("origin").isEmpty()) source = snap.optString("origin");
+                    JSONObject snap = new JSONObject(optNonNullString(g, "voiceSnapshotJson", "{}"));
+                    if (!optNonNullString(snap, "name").isEmpty()) voiceName = optNonNullString(snap, "name");
+                    if (!optNonNullString(snap, "origin").isEmpty()) source = optNonNullString(snap, "origin");
                 } catch (Exception ignored) {}
                 long createdAt = g.optLong("createdAt", System.currentTimeMillis());
-                String fileName = readableAudioFilename(voiceName, text, createdAt, format, g.optString("id"));
+                String fileName = readableAudioFilename(voiceName, text, createdAt, format, optNonNullString(g, "id"));
                 String uriStr = "";
                 long size = 0;
                 if (!audioPath.isEmpty()) {
                     File audio = resolved(staging, "files/" + audioPath);
-                    if (audio.exists()) {
+                    if (audio.isFile()) {
                         Uri saved = restoredFiles.saveAudio(audio, format, fileName);
                         uriStr = saved.toString();
                         size = audio.length();
                     }
                 }
+                String rawStatus = optNonNullString(g, "status", "completed");
+                String status = ("queued".equals(rawStatus) || "running".equals(rawStatus)) ? "failed" : rawStatus;
                 outGenerations.put(new JSONObject()
-                    .put("id", g.optString("id"))
-                    .put("projectId", g.optString("projectId"))
+                    .put("id", optNonNullString(g, "id"))
+                    .put("projectId", optNonNullString(g, "projectId"))
                     .put("uri", uriStr)
                     .put("fileName", fileName)
                     .put("text", text)
                     .put("direction", direction)
-                    .put("voiceId", g.optString("voiceAssetId"))
+                    .put("voiceId", optNonNullString(g, "voiceAssetId"))
                     .put("voiceName", voiceName)
-                    .put("mode", g.optString("mode", "preset"))
+                    .put("mode", optNonNullString(g, "mode", "preset"))
                     .put("source", source)
-                    .put("model", g.optString("model", "mimo-v2.5-tts"))
+                    .put("model", optNonNullString(g, "model", "mimo-v2.5-tts"))
                     .put("format", format)
-                    .put("status", g.optString("status", "completed"))
-                    .put("usage", g.optString("usageJson"))
-                    .put("error", g.optString("error"))
+                    .put("status", status)
+                    .put("usage", optNonNullString(g, "usageJson"))
+                    .put("error", optNonNullString(g, "error"))
                     .put("size", size)
                     .put("elapsedMs", g.optLong("elapsedMs", 0))
                     .put("durationMs", g.optLong("durationMs", 0))
@@ -374,7 +395,12 @@ final class WorkspaceArchive {
     }
 
     private static InputStream open(Uri uri, ContentResolver resolver) throws Exception {
-        return "file".equals(uri.getScheme()) ? new FileInputStream(new File(uri.getPath())) : resolver.openInputStream(uri);
+        if ("file".equals(uri.getScheme())) {
+            String path = uri.getPath();
+            if (path == null || path.isEmpty()) throw new IOException("文件路径无效");
+            return new FileInputStream(new File(path));
+        }
+        return resolver.openInputStream(uri);
     }
 
     private static Uri saveMedia(File file, String format, String requestedName, ContentResolver resolver) throws Exception {

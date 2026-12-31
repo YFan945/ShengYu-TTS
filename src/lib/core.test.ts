@@ -399,4 +399,32 @@ describe("可读文件名与多段 WAV 拼接", () => {
     }
     expect(chunks.join("")).toBe(longText.replace(/\n+/g, ""));
   });
+
+  it("拒绝私有内网、CGNAT、IPv6 ULA/映射地址、链路本地段、云元数据及 .localhost 域名作为 API Base URL", async () => {
+    const { normalizeMimoBase } = await import("@/lib/mimo-base");
+    for (const bad of [
+      "https://[::]/v1",
+      "https://[::1]/v1",
+      "https://[::ffff:127.0.0.1]/v1",
+      "https://[::ffff:169.254.169.254]/v1",
+      "https://[::ffff:10.0.0.1]/v1",
+      "https://[::ffff:192.168.1.1]/v1",
+      "https://[fe90::1]/v1",
+      "https://[fc00::1]/v1",
+      "https://[fd12:3456::1]/v1",
+      "https://10.0.0.1/v1",
+      "https://172.16.0.1/v1",
+      "https://192.168.1.1/v1",
+      "https://100.64.0.1/v1",
+      "https://100.100.100.200/v1",
+      "https://0.1.2.3/v1",
+      "https://localhost./v1",
+      "https://sub.localhost/v1",
+      "https://metadata.google.internal/v1",
+      "https://metadata.goog/v1",
+    ]) {
+      expect(() => normalizeMimoBase(bad)).toThrow();
+    }
+    expect(normalizeMimoBase("https://api.xiaomimimo.com/v1/")).toBe("https://api.xiaomimimo.com/v1");
+  });
 });

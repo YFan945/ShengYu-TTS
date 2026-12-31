@@ -21,9 +21,12 @@ export const POST = localApi(async function POST(request: Request) {
   if (form.get("consent") !== "true") return NextResponse.json({ error: "必须确认已获得声音本人授权" }, { status: 400 });
   if (text.length > 16000) return NextResponse.json({ error: "试听文案过长" }, { status: 400 });
   if (!text) return NextResponse.json({ error: "试听文案不能为空" }, { status: 400 });
+  const bytes = Buffer.from(await file.arrayBuffer());
+  let kind;
+  try { kind = validateCloneSample(bytes); } catch (error) {
+    return NextResponse.json({ error: error instanceof Error ? error.message : "样本无效" }, { status: 400 });
+  }
   try {
-    const bytes = Buffer.from(await file.arrayBuffer());
-    const kind = validateCloneSample(bytes);
     const release = await generationQueue.acquire(120_000, request.signal);
     try {
       const result = await generateSpeech({ mode: "clone", voiceAssetId: "draft", text, direction: "自然、清晰地展示音色特征", format: "wav" }, toAudioDataUrl(bytes, kind.mime), request.signal);

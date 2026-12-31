@@ -3,7 +3,7 @@ import { and, eq } from "drizzle-orm";
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { db } from "@/lib/db";
-import { consentRecords, generations, voiceAssets } from "@/lib/db/schema";
+import { consentRecords, generations, projects, voiceAssets } from "@/lib/db/schema";
 import { deleteDataFile } from "@/lib/storage";
 
 export const runtime = "nodejs";
@@ -31,7 +31,11 @@ export const PATCH = localApi(async function PATCH(request: Request, { params }:
     values.tagsJson = JSON.stringify(cleanedTags);
   }
   if (typeof body.description === "string" && !current.protected) {
-    const nextDescription = body.description.trim().slice(0, 800);
+    const maxLen = current.kind === "design" ? 4000 : 800;
+    const nextDescription = body.description.trim().slice(0, maxLen);
+    if (current.kind === "design" && !nextDescription) {
+      return NextResponse.json({ error: "设计音色描述不能为空" }, { status: 400 });
+    }
     values.description = nextDescription;
     // 设计音色修改描述后，旧的固定试听缓存已不再匹配，需立即失效并清理。
     if (current.kind === "design" && nextDescription !== current.description && current.previewAudioPath) {
@@ -42,7 +46,7 @@ export const PATCH = localApi(async function PATCH(request: Request, { params }:
   if (!Object.keys(values).length) return NextResponse.json({ error: "没有可更新的字段" }, { status: 400 });
   values.updatedAt = Date.now();
   await db.update(voiceAssets).set(values).where(eq(voiceAssets.id, id));
-  if (stalePreviewPath) await deleteDataFile(stalePreviewPath);
+  if (stalePreviewPath) await deleteDataFile(stalePreviewPath).catch(() => undefined);
   return NextResponse.json({ ok: true });
 });
 
@@ -55,10 +59,10 @@ export const DELETE = localApi(async function DELETE(request: Request, { params 
   const linked = await db.select({ id: generations.id }).from(generations).where(and(eq(generations.voiceAssetId, id), eq(generations.status, "completed"))).limit(1);
   if (linked.length && !force) return NextResponse.json({ error: "该音色仍有关联作品，确认后可强制删除样本。", requiresConfirmation: true }, { status: 409 });
   db.transaction((tx) => {
+    tx.update(projects).set({ voiceAssetId: null }).where(eq(projects.voiceAssetId, id)).run();
     tx.delete(consentRecords).where(eq(consentRecords.voiceAssetId, id)).run();
     tx.delete(voiceAssets).where(eq(voiceAssets.id, id)).run();
   });
-  await deleteDataFile(asset.samplePath);
-  await deleteDataFile(asset.previewAudioPath);
+  await Promise.allSettled([deleteDataFile(asset.samplePath), deleteDataFile(asset.previewAudioPath)]);
   return new NextResponse(null, { status: 204 });
 });

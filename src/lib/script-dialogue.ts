@@ -76,15 +76,25 @@ export function applyRoleTemplate(
   direction: string,
   previousBaseDirection?: string,
 ) {
+  const normalizeRole = (value: string | undefined | null) =>
+    value === undefined || value === null ? "" : value.trim() || "旁白";
+  const targetRole = normalizeRole(role);
   const prevBase = previousBaseDirection !== undefined
     ? previousBaseDirection
-    : inferRoleBaseDirection(segments.filter((s) => s.role === role).map((s) => s.direction));
+    : inferRoleBaseDirection(segments.filter((s) => normalizeRole(s.role) === targetRole).map((s) => s.direction));
+  const cleanPrevBase = prevBase.trim().replace(/[，,。；;]+$/, "");
+  const directionUnchanged = direction.trim() === prevBase.trim();
   return segments.map((segment) => {
-    if (segment.role !== role) return segment;
-    const localSuffix = prevBase ? extractLocalDirection(segment.direction, prevBase) : "";
-    const nextDirection = localSuffix && segment.direction.startsWith(prevBase.replace(/[，,。；;]+$/, ""))
-      ? combineDirections(direction, localSuffix)
-      : direction;
+    if (normalizeRole(segment.role) !== targetRole) return segment;
+    let nextDirection: string;
+    if (directionUnchanged) {
+      nextDirection = segment.direction;
+    } else {
+      const localSuffix = extractLocalDirection(segment.direction, prevBase);
+      nextDirection = localSuffix && (!cleanPrevBase || segment.direction.trim().startsWith(cleanPrevBase))
+        ? combineDirections(direction, localSuffix)
+        : direction;
+    }
     if (segment.voiceAssetId !== voiceAssetId || segment.direction !== nextDirection) {
       return { ...segment, voiceAssetId, direction: nextDirection, generationId: null, audioUrl: null };
     }

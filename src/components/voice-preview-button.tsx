@@ -41,7 +41,8 @@ export function VoicePreviewButton({ voiceId, initialUrl, compact = false }: { v
       if (controller.signal.aborted) return;
       if (!response.ok) setError(body.error || "试听生成失败");
       else {
-        setUrl(`${body.audioUrl}?t=${Date.now()}`);
+        const sep = String(body.audioUrl || "").includes("?") ? "&" : "?";
+        setUrl(`${body.audioUrl}${sep}t=${Date.now()}`);
         if (body.cached === false && body.audioUrl) notifyAudioComplete("试听生成完成", "试听音频已就绪。");
         playTimerRef.current = window.setTimeout(() => {
           playTimerRef.current = null;
@@ -55,8 +56,10 @@ export function VoicePreviewButton({ voiceId, initialUrl, compact = false }: { v
         setError(reason instanceof Error ? reason.message : "试听生成失败");
       }
     } finally {
-      if (abortRef.current === controller) abortRef.current = null;
-      setBusy(false);
+      if (abortRef.current === controller) {
+        abortRef.current = null;
+        setBusy(false);
+      }
     }
   }
   function stop() { clearPlayTimer(); abortRef.current?.abort(); abortRef.current = null; audio.current?.pause(); if (audio.current) audio.current.currentTime = 0; setPlaying(false); setBusy(false); }

@@ -77,3 +77,18 @@ test("a failed check is retryable and an up-to-date result is reported manually"
   await state.controller.check(true);
   assert.equal(state.messages.at(-1).message, "已是最新正式版");
 });
+
+test("a failed install clears downloadedVersion so subsequent manual check re-checks", async (t) => {
+  let checks = 0;
+  const state = setup(t, async () => {
+    checks++;
+    return { isUpdateAvailable: true, updateInfo: { version: "0.4.2" }, downloadPromise: Promise.resolve() };
+  }, false);
+  await state.controller.check();
+  assert.equal(checks, 1);
+  assert.equal(state.controller.install(), true);
+  state.updater.emit("error", new Error("installer missing"));
+  assert.equal(state.controller.getState().availableVersion, null);
+  await state.controller.check(true);
+  assert.equal(checks, 2);
+});

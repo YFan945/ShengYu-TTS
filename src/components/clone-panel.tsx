@@ -42,14 +42,21 @@ export function ClonePanel({ onCreated }: { onCreated: (id?: string) => void }) 
   }, [recording]);
 
   // 切换标签页或离开页面时释放麦克风与 AudioContext，避免后台持续占麦。
-  useEffect(() => () => {
-    const recorder = recorderRef.current;
-    if (!recorder) return;
-    recorder.processor.disconnect();
-    recorder.muteGain.disconnect();
-    recorder.stream.getTracks().forEach((track) => track.stop());
-    void recorder.context.close().catch(() => undefined);
-    recorderRef.current = null;
+  const mountedRef = useRef(true);
+  const startingRecordingRef = useRef(false);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      const recorder = recorderRef.current;
+      if (!recorder) return;
+      recorderRef.current = null;
+      recorder.processor.disconnect();
+      recorder.muteGain.disconnect();
+      recorder.stream.getTracks().forEach((track) => track.stop());
+      void recorder.context.close().catch(() => undefined);
+    };
   }, []);
 
   async function prepare(selected: File) {
@@ -63,8 +70,14 @@ export function ClonePanel({ onCreated }: { onCreated: (id?: string) => void }) 
   }
 
   async function startRecording() {
+    if (startingRecordingRef.current || recorderRef.current) return;
+    startingRecordingRef.current = true;
     try {
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      if (!mountedRef.current) {
+        stream.getTracks().forEach((track) => track.stop());
+        return;
+      }
       const context = new AudioContext();
       const source = context.createMediaStreamSource(stream);
       const processor = context.createScriptProcessor(4096, 1, 1);
@@ -78,20 +91,24 @@ export function ClonePanel({ onCreated }: { onCreated: (id?: string) => void }) 
       recorderRef.current = { stream, context, processor, muteGain, chunks };
       setRecording(true); setRecordSeconds(0); setMessage("正在录音，请保持环境安静");
     } catch (error) {
+      if (!mountedRef.current) return;
       const denied = error instanceof DOMException && (error.name === "NotAllowedError" || error.name === "SecurityError");
       setMessage(denied ? "麦克风权限被拒绝，请在浏览器地址栏允许麦克风后重试。" : "无法启动录音，请检查麦克风设备是否可用。");
+    } finally {
+      startingRecordingRef.current = false;
     }
   }
 
   async function teardownRecording(): Promise<{ chunks: Float32Array[]; sampleRate: number } | null> {
     const recorder = recorderRef.current;
     if (!recorder) return null;
+    recorderRef.current = null;
     recorder.processor.disconnect();
     recorder.muteGain.disconnect();
     recorder.stream.getTracks().forEach((track) => track.stop());
     const { chunks, context } = recorder;
     const sampleRate = context.sampleRate;
-    await context.close(); recorderRef.current = null;
+    await context.close().catch(() => undefined);
     setRecording(false); setRecordSeconds(0);
     return { chunks, sampleRate };
   }

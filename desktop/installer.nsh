@@ -10,6 +10,28 @@ Var ShengYuDataDir
   ClearErrors
   ${GetOptions} $0 "--updated" $1
 !macroend
+
+!macro ShengYuReadDataLocation outVar
+  StrCpy ${outVar} ""
+  ${If} ${FileExists} "$INSTDIR\data-location.txt"
+    ClearErrors
+    FileOpen $0 "$INSTDIR\data-location.txt" r
+    ${IfNot} ${Errors}
+      FileReadByte $0 $1
+      FileReadByte $0 $2
+      ${If} $1 == 255
+      ${AndIf} $2 == 254
+        FileReadUTF16LE $0 ${outVar}
+        FileClose $0
+      ${Else}
+        FileClose $0
+        FileOpen $0 "$INSTDIR\data-location.txt" r
+        FileRead $0 ${outVar}
+        FileClose $0
+      ${EndIf}
+    ${EndIf}
+  ${EndIf}
+!macroend
 !ifndef BUILD_UNINSTALLER
 Var ShengYuDataInput
 Var ShengYuBrowseButton
@@ -80,6 +102,13 @@ Function ShengYuDataPageLeave
   ${EndIf}
 
   GetFullPathName $ShengYuDataDir "$ShengYuDataDir"
+  StrLen $0 $ShengYuDataDir
+  ${If} $0 > 3
+    StrCpy $1 $ShengYuDataDir 1 -1
+    ${If} $1 == "\"
+      StrCpy $ShengYuDataDir $ShengYuDataDir -1
+    ${EndIf}
+  ${EndIf}
   ${GetRoot} "$ShengYuDataDir" $0
   ${If} $ShengYuDataDir == $0
     MessageBox MB_ICONSTOP|MB_OK "不能把磁盘根目录作为应用数据目录。"
@@ -129,12 +158,7 @@ FunctionEnd
 !macro customInit
   !insertmacro ShengYuReadUpdateFlag
   ${IfNot} ${Errors}
-    ClearErrors
-    FileOpen $0 "$INSTDIR\data-location.txt" r
-    ${IfNot} ${Errors}
-      FileRead $0 $ShengYuDataDir
-      FileClose $0
-    ${EndIf}
+    !insertmacro ShengYuReadDataLocation $ShengYuDataDir
   ${EndIf}
 !macroend
 
@@ -152,7 +176,7 @@ FunctionEnd
   CreateDirectory "$ShengYuDataDir"
   WriteRegStr HKCU "Software\ShengYu\VoiceStudio" "DataPath" "$ShengYuDataDir"
   FileOpen $0 "$INSTDIR\data-location.txt" w
-  FileWrite $0 "$ShengYuDataDir"
+  FileWriteUTF16LE /BOM $0 "$ShengYuDataDir"
   FileClose $0
   FileOpen $0 "$ShengYuDataDir\.shengyu-data-root" w
   FileWrite $0 "ShengYu Voice Studio data root"
@@ -180,11 +204,7 @@ FunctionEnd
 Function un.ShengYuUninstallPageCreate
   !insertmacro MUI_HEADER_TEXT "卸载声屿" "应用核心代码将被删除，您可以选择是否同时删除全部应用数据。"
 
-  StrCpy $ShengYuDataDir ""
-  IfFileExists "$INSTDIR\data-location.txt" 0 +4
-  FileOpen $0 "$INSTDIR\data-location.txt" r
-  FileRead $0 $ShengYuDataDir
-  FileClose $0
+  !insertmacro ShengYuReadDataLocation $ShengYuDataDir
 
   nsDialogs::Create 1018
   Pop $0
@@ -226,10 +246,7 @@ FunctionEnd
   Delete "$DESKTOP\ShengYu Voice Studio.lnk"
   Delete "$DESKTOP\声屿.lnk"
   ${If} $ShengYuDataDir == ""
-    IfFileExists "$INSTDIR\data-location.txt" 0 +4
-    FileOpen $0 "$INSTDIR\data-location.txt" r
-    FileRead $0 $ShengYuDataDir
-    FileClose $0
+    !insertmacro ShengYuReadDataLocation $ShengYuDataDir
   ${EndIf}
   ReadRegStr $2 HKCU "Software\ShengYu\VoiceStudio" "DeleteDataOnUninstall"
   DeleteRegValue HKCU "Software\ShengYu\VoiceStudio" "DeleteDataOnUninstall"

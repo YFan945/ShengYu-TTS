@@ -23,13 +23,14 @@ type DesktopDialogBridge = {
 };
 
 export function DesktopDialogHost() {
-  const [request, setRequest] = useState<DesktopDialogRequest | null>(null);
+  const [queue, setQueue] = useState<DesktopDialogRequest[]>([]);
   const [checked, setChecked] = useState(false);
+  const request = queue[0] ?? null;
 
   const respond = useCallback((index: number, current: DesktopDialogRequest, checkboxChecked: boolean) => {
     const bridge = (window as Window & { shengyuDesktop?: DesktopDialogBridge }).shengyuDesktop;
     bridge?.respondDesktopDialog?.(current.id, { response: index, checkboxChecked });
-    setRequest(null);
+    setQueue((prev) => prev.filter((item) => item.id !== current.id));
     setChecked(false);
   }, []);
 
@@ -38,8 +39,7 @@ export function DesktopDialogHost() {
     const bridge = win.shengyuDesktop;
     if (!bridge?.onDesktopDialog) return;
     const unsub = bridge.onDesktopDialog((next) => {
-      setChecked(false);
-      setRequest(next);
+      setQueue((prev) => [...prev, next]);
     });
     win.__shengyuDialogHostReady = true;
     bridge.notifyDialogHostReady?.();

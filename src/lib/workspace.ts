@@ -1,11 +1,12 @@
 import "server-only";
 import { and, eq, isNotNull, lt, notInArray, sql } from "drizzle-orm";
-import { mkdir, readdir, stat, writeFile } from "node:fs/promises";
+import { lstat, mkdir, readdir, stat, writeFile } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import { strFromU8, strToU8, unzip, zip } from "fflate";
 import { db } from "@/lib/db";
 import { consentRecords, generations, projects, voiceAssets } from "@/lib/db/schema";
 import { DATA_ROOT, deleteDataFile, readDataFile, resolveDataPath } from "@/lib/storage";
+import { detectAudioKind } from "@/lib/audio-validation";
 import { removeGenerationFiles } from "@/lib/generation-store";
 import { parseGenerationInput } from "@/lib/generation-input";
 import { isBackupEntry, relinkBackupSegments, isSafeBackupPath, MAX_BACKUP_BYTES, MAX_BACKUP_FILES, MAX_BACKUP_MEDIA_BYTES, MAX_BACKUP_MANIFEST_BYTES } from "@/lib/workspace-rules";
@@ -23,7 +24,21 @@ type AndroidBackupManifest = {
 const RESTORE_DIRS = new Set(["audio", "voices", "previews"]);
 
 async function dirSize(path: string): Promise<number> {
-  try { const info = await stat(path); if (info.isFile()) return info.size; const entries = await readdir(path, { withFileTypes: true }); let total = 0; for (const entry of entries) { const target = join(path, entry.name); total += entry.isDirectory() ? await dirSize(target) : (await stat(target)).size; } return total; } catch { return 0; }
+  try {
+    const info = await lstat(path);
+    if (info.isSymbolicLink()) return 0;
+    if (info.isFile()) return info.size;
+    const entries = await readdir(path, { withFileTypes: true });
+    let total = 0;
+    for (const entry of entries) {
+      if (entry.isSymbolicLink()) continue;
+      const target = join(path, entry.name);
+      total += entry.isDirectory() ? await dirSize(target) : (await lstat(target)).size;
+    }
+    return total;
+  } catch {
+    return 0;
+  }
 }
 
 export async function workspaceStats() {
@@ -124,13 +139,16 @@ export async function restoreBackup(bytes: Uint8Array) {
   const projectIds = new Map<string, string>();
   const voiceIds = new Map<string, string>();
   const fileMap = new Map<string, string>(); const writtenFiles: string[] = []; const stamp = Date.now();
-  const writeRestoredEntry = async (archiveKey: string, originalPath: string) => {
+  const writeRestoredEntry = async (archiveKey: string, originalPath: string, requireAudio = false) => {
     if (!isSafeBackupPath(originalPath)) throw new Error("备份文件路径无效");
     const content = entries[archiveKey];
     if (!content) return null;
     if (content.byteLength > 100 * 1024 * 1024) throw new Error("备份内单个文件超过 100 MB");
     const topDir = originalPath.split(/[\\/]/)[0] || "";
     const bucket = RESTORE_DIRS.has(topDir) ? topDir : "audio";
+    if ((requireAudio || bucket === "voices") && !detectAudioKind(content)) {
+      throw new Error("备份中的音色样本不是有效的 MP3 或 WAV 音频");
+    }
     const target = `${bucket}/restored-${stamp}-${crypto.randomUUID()}-${basename(originalPath)}`;
     const absolute = resolveDataPath(target);
     await mkdir(dirname(absolute), { recursive: true });
@@ -153,17 +171,18 @@ export async function restoreBackup(bytes: Uint8Array) {
     if (isAndroidManifest) {
       const manifest = parsedManifest as AndroidBackupManifest;
       for (const item of manifest.voices || []) {
-        if (item.archiveSamplePath) {
-          const saved = await writeRestoredEntry(item.archiveSamplePath, item.archiveSamplePath);
+        if (!item || typeof item !== "object" || item.protected) continue;
+        if (item.archiveSamplePath && !fileMap.has(item.archiveSamplePath)) {
+          const saved = await writeRestoredEntry(item.archiveSamplePath, item.archiveSamplePath, true);
           if (saved) fileMap.set(item.archiveSamplePath, saved);
         }
-        if (item.archivePreviewPath) {
+        if (item.archivePreviewPath && !fileMap.has(item.archivePreviewPath)) {
           const saved = await writeRestoredEntry(item.archivePreviewPath, item.archivePreviewPath);
           if (saved) fileMap.set(item.archivePreviewPath, saved);
         }
       }
       for (const item of manifest.generations || []) {
-        if (item.archiveAudioPath) {
+        if (item.archiveAudioPath && !fileMap.has(item.archiveAudioPath)) {
           const saved = await writeRestoredEntry(item.archiveAudioPath, item.archiveAudioPath);
           if (saved) fileMap.set(item.archiveAudioPath, saved);
         }
@@ -240,7 +259,7 @@ export async function restoreBackup(bytes: Uint8Array) {
             voiceAssetId: mappedVoiceId,
             mode,
             model: item.model || (mode === "design" ? "mimo-v2.5-tts-voicedesign" : mode === "clone" ? "mimo-v2.5-tts-voiceclone" : "mimo-v2.5-tts"),
-            status: item.status === "failed" ? "failed" : item.status === "running" ? "failed" : "completed",
+            status: item.status === "completed" ? "completed" : "failed",
             inputJson: JSON.stringify({ ...inputPayload, projectId: projectId || undefined }),
             audioPath,
             format,
@@ -260,37 +279,134 @@ export async function restoreBackup(bytes: Uint8Array) {
     }
 
     const manifest = parsedManifest as BackupManifest;
+    const referencedFiles = new Set<string>();
+    const samplePaths = new Set<string>();
+    for (const item of manifest.tables.voices || []) {
+      if (!item || typeof item !== "object" || item.protected) continue;
+      if (typeof item.samplePath === "string" && item.samplePath) {
+        referencedFiles.add(item.samplePath);
+        samplePaths.add(item.samplePath);
+      }
+      if (typeof item.previewAudioPath === "string" && item.previewAudioPath) referencedFiles.add(item.previewAudioPath);
+    }
+    for (const item of manifest.tables.generations || []) {
+      if (!item || typeof item !== "object") continue;
+      if (typeof item.audioPath === "string" && item.audioPath) referencedFiles.add(item.audioPath);
+    }
     for (const path of manifest.files || []) {
-      const saved = await writeRestoredEntry(`files/${path}`, path);
+      if (!referencedFiles.has(path) || fileMap.has(path)) continue;
+      const saved = await writeRestoredEntry(`files/${path}`, path, samplePaths.has(path));
       if (saved) fileMap.set(path, saved);
     }
     db.transaction((tx) => {
-      for (const item of manifest.tables.projects || []) { const id = crypto.randomUUID(); projectIds.set(item.id, id); projectDrafts.push({ id, voiceId: item.voiceAssetId, segments: item.segmentsJson }); tx.insert(projects).values({ ...item, id, title: `${item.title} · 恢复`, createdAt: item.createdAt || now, updatedAt: now }).run(); }
+      for (const item of manifest.tables.projects || []) {
+        if (!item || typeof item !== "object") continue;
+        const id = crypto.randomUUID();
+        if (typeof item.id === "string" && item.id) projectIds.set(item.id, id);
+        const voiceAssetId = typeof item.voiceAssetId === "string" && item.voiceAssetId ? item.voiceAssetId : null;
+        const segmentsJson = typeof item.segmentsJson === "string" ? item.segmentsJson : null;
+        projectDrafts.push({ id, voiceId: voiceAssetId, segments: segmentsJson });
+        tx.insert(projects).values({
+          id,
+          title: `${typeof item.title === "string" && item.title.trim() ? item.title.trim().slice(0, 100) : "恢复项目"} · 恢复`,
+          script: typeof item.script === "string" ? item.script : "",
+          defaultMode: item.defaultMode === "design" || item.defaultMode === "clone" ? item.defaultMode : "preset",
+          voiceAssetId,
+          direction: typeof item.direction === "string" ? item.direction : "",
+          segmentsJson,
+          createdAt: typeof item.createdAt === "number" && Number.isFinite(item.createdAt) ? item.createdAt : now,
+          updatedAt: now,
+        }).run();
+      }
       for (const item of manifest.tables.voices || []) {
-        if (item.protected) continue;
-        const id = crypto.randomUUID(); voiceIds.set(item.id, id); tx.insert(voiceAssets).values({ ...item, id, name: `${item.name} · 恢复`, samplePath: item.samplePath ? fileMap.get(item.samplePath) || null : null, previewAudioPath: item.previewAudioPath ? fileMap.get(item.previewAudioPath) || null : null, protected: false, origin: "user", createdAt: item.createdAt || now, updatedAt: now }).run();
+        if (!item || typeof item !== "object" || item.protected) continue;
+        const id = crypto.randomUUID();
+        if (typeof item.id === "string" && item.id) voiceIds.set(item.id, id);
+        const kind = item.kind === "clone" ? "clone" : "design";
+        const samplePath = typeof item.samplePath === "string" ? fileMap.get(item.samplePath) || null : null;
+        const previewAudioPath = typeof item.previewAudioPath === "string" ? fileMap.get(item.previewAudioPath) || null : null;
+        const safeMimeType = samplePath
+          ? (item.mimeType === "audio/mpeg" || samplePath.toLowerCase().endsWith(".mp3") ? "audio/mpeg" : "audio/wav")
+          : null;
+        tx.insert(voiceAssets).values({
+          id,
+          kind,
+          name: `${typeof item.name === "string" && item.name.trim() ? item.name.trim().slice(0, 72) : "恢复音色"} · 恢复`,
+          description: typeof item.description === "string" ? item.description.slice(0, 4000) : "",
+          recipeJson: typeof item.recipeJson === "string" ? item.recipeJson : null,
+          samplePath,
+          mimeType: safeMimeType,
+          authorized: Boolean(item.authorized),
+          favorite: Boolean(item.favorite),
+          origin: "user",
+          providerVoiceId: null,
+          language: item.language === "en" ? "en" : "zh",
+          gender: item.gender === "female" || item.gender === "male" ? item.gender : "neutral",
+          tagsJson: typeof item.tagsJson === "string" ? item.tagsJson : "[]",
+          previewText: typeof item.previewText === "string" ? item.previewText : null,
+          previewAudioPath,
+          protected: false,
+          createdAt: typeof item.createdAt === "number" && Number.isFinite(item.createdAt) ? item.createdAt : now,
+          updatedAt: now,
+        }).run();
       }
       for (const item of manifest.tables.generations || []) {
+        if (!item || typeof item !== "object") continue;
         const id = crypto.randomUUID();
-        const projectId = item.projectId ? projectIds.get(item.projectId) || null : null;
-        const voiceAssetId = item.voiceAssetId ? voiceIds.get(item.voiceAssetId) || item.voiceAssetId : null;
-        const audioPath = item.audioPath ? fileMap.get(item.audioPath) || null : null;
-        if (audioPath && item.status === "completed") restoredAudio.set(item.id, id);
-        const input = parseGenerationInput(item.inputJson);
-        const snapshot = item.voiceSnapshotJson ? JSON.parse(item.voiceSnapshotJson) : null;
+        const projectId = typeof item.projectId === "string" && item.projectId ? projectIds.get(item.projectId) || null : null;
+        const voiceAssetId = typeof item.voiceAssetId === "string" && item.voiceAssetId ? voiceIds.get(item.voiceAssetId) || item.voiceAssetId : null;
+        const audioPath = typeof item.audioPath === "string" ? fileMap.get(item.audioPath) || null : null;
+        const status = item.status === "completed" ? "completed" : "failed";
+        if (typeof item.id === "string" && item.id && audioPath && status === "completed") restoredAudio.set(item.id, id);
+        const input = parseGenerationInput(typeof item.inputJson === "string" ? item.inputJson : "{}");
+        let snapshot: Record<string, unknown> | null = null;
+        if (typeof item.voiceSnapshotJson === "string" && item.voiceSnapshotJson) {
+          try {
+            const parsed = JSON.parse(item.voiceSnapshotJson);
+            if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) snapshot = parsed as Record<string, unknown>;
+          } catch { /* ignore malformed snapshot */ }
+        }
+        const mode = item.mode === "design" || item.mode === "clone" ? item.mode : "preset";
+        const format = item.format === "mp3" || item.format === "pcm16" ? item.format : "wav";
         tx.insert(generations).values({
-          ...item, id, projectId, voiceAssetId, audioPath,
+          id,
+          projectId,
+          voiceAssetId,
+          mode,
+          model: typeof item.model === "string" && item.model ? item.model : "mimo-v2.5-tts",
+          status,
+          audioPath,
+          format,
+          usageJson: typeof item.usageJson === "string" ? item.usageJson : null,
+          error: status === "failed" && (item.status === "queued" || item.status === "running")
+            ? (typeof item.error === "string" && item.error ? item.error : "备份恢复时中断")
+            : (typeof item.error === "string" ? item.error : null),
+          elapsedMs: typeof item.elapsedMs === "number" && Number.isFinite(item.elapsedMs) ? item.elapsedMs : null,
+          durationMs: typeof item.durationMs === "number" && Number.isFinite(item.durationMs) ? item.durationMs : null,
+          deletedAt: typeof item.deletedAt === "number" && Number.isFinite(item.deletedAt) ? item.deletedAt : null,
+          purgeAt: typeof item.purgeAt === "number" && Number.isFinite(item.purgeAt) ? item.purgeAt : null,
           inputJson: JSON.stringify({
             ...input,
             projectId: projectId || undefined,
             ...(input.mode === "clone" && voiceAssetId ? { voiceAssetId } : {}),
           }),
           voiceSnapshotJson: snapshot ? JSON.stringify({ ...snapshot, id: voiceAssetId || snapshot.id }) : null,
-          createdAt: item.createdAt || now,
+          createdAt: typeof item.createdAt === "number" && Number.isFinite(item.createdAt) ? item.createdAt : now,
         }).run();
       }
       relinkProjects(tx);
-      for (const item of manifest.tables.consents || []) { const voiceAssetId = voiceIds.get(item.voiceAssetId); if (voiceAssetId) tx.insert(consentRecords).values({ ...item, id: crypto.randomUUID(), voiceAssetId, confirmedAt: item.confirmedAt || now }).run(); }
+      for (const item of manifest.tables.consents || []) {
+        if (!item || typeof item !== "object" || typeof item.voiceAssetId !== "string") continue;
+        const voiceAssetId = voiceIds.get(item.voiceAssetId);
+        if (voiceAssetId) {
+          tx.insert(consentRecords).values({
+            id: crypto.randomUUID(),
+            voiceAssetId,
+            statementVersion: typeof item.statementVersion === "string" && item.statementVersion ? item.statementVersion : "voice-consent-v1",
+            confirmedAt: typeof item.confirmedAt === "number" && Number.isFinite(item.confirmedAt) ? item.confirmedAt : now,
+          }).run();
+        }
+      }
     });
     return { projects: manifest.tables.projects?.length || 0, voices: voiceIds.size, generations: manifest.tables.generations?.length || 0 };
   } catch (error) {

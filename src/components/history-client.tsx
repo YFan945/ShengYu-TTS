@@ -92,7 +92,12 @@ export function HistoryClient() {
       const body = await r.json() as { items: GenerationDto[]; total: number };
       if (seq !== loadSeqRef.current) return;
       setTotal(body.total);
-      setItems((current) => offset === 0 ? body.items : [...current, ...body.items]);
+      setItems((current) => {
+        if (offset === 0) return body.items;
+        const seen = new Set(current.map((item) => item.id));
+        const fresh = body.items.filter((item) => !seen.has(item.id));
+        return [...current, ...fresh];
+      });
       if (offset === 0) setSelected([]);
     } catch (error) {
       if (error instanceof DOMException && error.name === "AbortError") return;
@@ -151,9 +156,12 @@ export function HistoryClient() {
     }
   }
 
+  const actingRef = useRef(false);
+
   async function act(action: "trash" | "restore" | "purge", ids = selected) {
-    if (!ids.length) return;
+    if (!ids.length || actingRef.current) return;
     if (action === "purge") { setPurgeTarget(ids); return; }
+    actingRef.current = true;
     try {
       const response = await fetch("/api/generations/bulk", {
         method: "POST",
@@ -169,12 +177,14 @@ export function HistoryClient() {
       setDetail(null);
       await load(0);
     } catch { setMessage("网络异常，操作未完成。"); }
+    finally { actingRef.current = false; }
   }
 
   async function confirmPurge() {
     const ids = purgeTarget || [];
     setPurgeTarget(null);
-    if (!ids.length) return;
+    if (!ids.length || actingRef.current) return;
+    actingRef.current = true;
     try {
       const response = await fetch("/api/generations/bulk", {
         method: "POST",
@@ -185,10 +195,12 @@ export function HistoryClient() {
       if (!response.ok) { setMessage(body.error || "永久删除失败，请稍后重试。"); return; }
       const count = Number(body.count) || 0;
       const failures = Number(body.failures) || 0;
+      dock.clearTrackIfMatches(ids);
       setMessage("已永久删除 " + count + " 条" + (failures ? "，" + failures + " 条音频未能删除，可重试" : ""));
       setDetail(null);
       await load(0);
     } catch { setMessage("网络异常，永久删除失败。"); }
+    finally { actingRef.current = false; }
   }
 
   const allSelected = items.length > 0 && selected.length === items.length;

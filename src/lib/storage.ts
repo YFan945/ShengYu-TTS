@@ -1,6 +1,6 @@
 import "server-only";
 
-import { access, mkdir, readFile, unlink, writeFile } from "node:fs/promises";
+import { access, lstat, mkdir, readFile, unlink, writeFile } from "node:fs/promises";
 import { dirname, extname, join, relative, resolve, sep } from "node:path";
 
 export const DATA_ROOT = resolve(/*turbopackIgnore: true*/ process.env.SHENGYU_DATA_DIR || join(process.cwd(), "data"));
@@ -10,7 +10,8 @@ const PREVIEW_ROOT = join(DATA_ROOT, "previews");
 
 export function resolveDataPath(relativePath: string): string {
   const absolute = resolve(DATA_ROOT, relativePath);
-  if (absolute !== DATA_ROOT && !absolute.startsWith(`${DATA_ROOT}${sep}`)) {
+  const rootPrefix = DATA_ROOT.endsWith(sep) ? DATA_ROOT : `${DATA_ROOT}${sep}`;
+  if (absolute !== DATA_ROOT && !absolute.startsWith(rootPrefix)) {
     throw new Error("文件路径超出数据目录");
   }
   return absolute;
@@ -33,9 +34,9 @@ export async function saveVoiceSample(id: string, fileName: string, bytes: Buffe
 }
 
 export async function saveVoicePreview(id: string, bytes: Buffer): Promise<string> {
-  const absolute = join(PREVIEW_ROOT, `${id}.wav`);
+  const absolute = join(PREVIEW_ROOT, `${id}-${crypto.randomUUID()}.wav`);
   await mkdir(dirname(absolute), { recursive: true });
-  await writeFile(absolute, bytes);
+  await writeFile(absolute, bytes, { flag: "wx" });
   return relative(DATA_ROOT, absolute).replaceAll("\\", "/");
 }
 
@@ -66,7 +67,12 @@ export function wavDurationMs(bytes: Buffer): number | null {
 }
 
 export async function readDataFile(relativePath: string): Promise<Buffer> {
-  return readFile(/*turbopackIgnore: true*/ resolveDataPath(relativePath));
+  const absolute = resolveDataPath(relativePath);
+  const info = await lstat(/*turbopackIgnore: true*/ absolute);
+  if (info.isSymbolicLink() || !info.isFile()) {
+    throw new Error("拒绝读取非普通文件或符号链接");
+  }
+  return readFile(/*turbopackIgnore: true*/ absolute);
 }
 
 export async function dataFileExists(relativePath: string | null): Promise<boolean> {
@@ -82,7 +88,10 @@ export async function dataFileExists(relativePath: string | null): Promise<boole
 export async function deleteDataFile(relativePath: string | null): Promise<void> {
   if (!relativePath) return;
   try {
-    await unlink(resolveDataPath(relativePath));
+    const absolute = resolveDataPath(relativePath);
+    const info = await lstat(/*turbopackIgnore: true*/ absolute);
+    if (info.isSymbolicLink()) return;
+    await unlink(/*turbopackIgnore: true*/ absolute);
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
   }

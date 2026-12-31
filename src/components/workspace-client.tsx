@@ -30,9 +30,11 @@ export function WorkspaceClient() {
   const load = useCallback(async () => {
     setLoading(true);
     try {
-      const response = await fetch("/api/workspace");
+      const response = await fetch("/api/workspace", { cache: "no-store" });
       if (response.ok) setStats(await response.json());
       else setMessage("工作区信息暂时无法读取，请稍后重试。");
+    } catch {
+      setMessage("网络异常，工作区信息暂时无法读取。");
     } finally {
       setLoading(false);
     }
@@ -41,9 +43,13 @@ export function WorkspaceClient() {
   useEffect(() => { void load(); }, [load]);
 
   async function openFolder() {
-    const response = await fetch("/api/workspace/open", { method: "POST" });
-    const body = await response.json();
-    setMessage(response.ok ? "已打开本地数据目录" : body.error);
+    try {
+      const response = await fetch("/api/workspace/open", { method: "POST" });
+      const body = await response.json().catch(() => ({}));
+      setMessage(response.ok ? "已打开本地数据目录" : body.error || "无法打开本地数据目录");
+    } catch {
+      setMessage("网络异常，无法打开本地数据目录");
+    }
   }
 
   async function cleanup(action: "expired" | "trash" | "previews" | "failed", confirmed = false) {

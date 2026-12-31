@@ -1,7 +1,10 @@
 import "server-only";
 
+import { createReadStream } from "node:fs";
+import { lstat } from "node:fs/promises";
+import { Readable } from "node:stream";
 import { NextResponse } from "next/server";
-import { readDataFile } from "@/lib/storage";
+import { resolveDataPath } from "@/lib/storage";
 
 export type AudioResponseOptions = {
   contentType: string;
@@ -10,52 +13,31 @@ export type AudioResponseOptions = {
   notFoundMessage?: string;
 };
 
-export function createRangeAudioResponse(
-  request: Request,
-  bytes: Uint8Array,
-  options: AudioResponseOptions,
-): Response {
-  const total = bytes.byteLength;
+function buildBaseHeaders(options: AudioResponseOptions): Record<string, string> {
   const baseHeaders: Record<string, string> = {
     "Content-Type": options.contentType,
     "Accept-Ranges": "bytes",
     "Cache-Control": options.cacheControl,
+    "X-Content-Type-Options": "nosniff",
+    "Content-Security-Policy": "default-src 'none'; sandbox",
   };
   if (options.contentDisposition) {
     baseHeaders["Content-Disposition"] = options.contentDisposition;
   }
+  return baseHeaders;
+}
 
-  const rangeHeader = request.headers.get("range");
-  if (!rangeHeader || !rangeHeader.startsWith("bytes=")) {
-    return new Response(new Uint8Array(bytes), {
-      status: 200,
-      headers: {
-        ...baseHeaders,
-        "Content-Length": String(total),
-      },
-    });
-  }
-
+function parseByteRange(rangeHeader: string | null, total: number): { status: 200 } | { status: 416 } | { status: 206; start: number; end: number } {
+  if (!rangeHeader || !rangeHeader.startsWith("bytes=")) return { status: 200 };
   const spec = rangeHeader.slice(6).split(",")[0]?.trim() || "";
   const match = /^(\d*)-(\d*)$/.exec(spec);
-  if (!match || (!match[1] && !match[2])) {
-    return new Response(null, {
-      status: 416,
-      headers: { ...baseHeaders, "Content-Range": `bytes */${total}` },
-    });
-  }
+  if (!match || (!match[1] && !match[2])) return { status: 416 };
 
   let start: number;
   let end: number;
   if (!match[1]) {
-    // Suffix byte range: bytes=-500
     const suffix = Number(match[2]);
-    if (!Number.isFinite(suffix) || suffix <= 0) {
-      return new Response(null, {
-        status: 416,
-        headers: { ...baseHeaders, "Content-Range": `bytes */${total}` },
-      });
-    }
+    if (!Number.isFinite(suffix) || suffix <= 0) return { status: 416 };
     start = Math.max(total - suffix, 0);
     end = total - 1;
   } else {
@@ -64,19 +46,38 @@ export function createRangeAudioResponse(
   }
 
   if (!Number.isFinite(start) || !Number.isFinite(end) || start < 0 || start >= total || start > end) {
+    return { status: 416 };
+  }
+  return { status: 206, start, end };
+}
+
+export function createRangeAudioResponse(
+  request: Request,
+  bytes: Uint8Array,
+  options: AudioResponseOptions,
+): Response {
+  const total = bytes.byteLength;
+  const baseHeaders = buildBaseHeaders(options);
+  const parsed = parseByteRange(request.headers.get("range"), total);
+  if (parsed.status === 200) {
+    return new Response(new Uint8Array(bytes), {
+      status: 200,
+      headers: { ...baseHeaders, "Content-Length": String(total) },
+    });
+  }
+  if (parsed.status === 416) {
     return new Response(null, {
       status: 416,
       headers: { ...baseHeaders, "Content-Range": `bytes */${total}` },
     });
   }
-
-  const chunk = bytes.subarray(start, end + 1);
+  const chunk = bytes.subarray(parsed.start, parsed.end + 1);
   return new Response(new Uint8Array(chunk), {
     status: 206,
     headers: {
       ...baseHeaders,
       "Content-Length": String(chunk.byteLength),
-      "Content-Range": `bytes ${start}-${end}/${total}`,
+      "Content-Range": `bytes ${parsed.start}-${parsed.end}/${total}`,
     },
   });
 }
@@ -90,8 +91,37 @@ export async function serveDataAudio(
     return NextResponse.json({ error: options.notFoundMessage || "音频不存在" }, { status: 404 });
   }
   try {
-    const bytes = await readDataFile(relativePath);
-    return createRangeAudioResponse(request, bytes, options);
+    const absolute = resolveDataPath(relativePath);
+    const info = await lstat(/*turbopackIgnore: true*/ absolute);
+    if (info.isSymbolicLink() || !info.isFile()) {
+      return NextResponse.json({ error: options.notFoundMessage || "音频文件无效" }, { status: 404 });
+    }
+    const total = info.size;
+    const baseHeaders = buildBaseHeaders(options);
+    const parsed = parseByteRange(request.headers.get("range"), total);
+    if (parsed.status === 416) {
+      return new Response(null, {
+        status: 416,
+        headers: { ...baseHeaders, "Content-Range": `bytes */${total}` },
+      });
+    }
+    if (parsed.status === 206) {
+      const length = parsed.end - parsed.start + 1;
+      const stream = Readable.toWeb(createReadStream(/*turbopackIgnore: true*/ absolute, { start: parsed.start, end: parsed.end })) as ReadableStream;
+      return new Response(stream, {
+        status: 206,
+        headers: {
+          ...baseHeaders,
+          "Content-Length": String(length),
+          "Content-Range": `bytes ${parsed.start}-${parsed.end}/${total}`,
+        },
+      });
+    }
+    const stream = Readable.toWeb(createReadStream(/*turbopackIgnore: true*/ absolute)) as ReadableStream;
+    return new Response(stream, {
+      status: 200,
+      headers: { ...baseHeaders, "Content-Length": String(total) },
+    });
   } catch (error) {
     if ((error as NodeJS.ErrnoException)?.code === "ENOENT") {
       return NextResponse.json({ error: options.notFoundMessage || "音频文件已缺失" }, { status: 404 });

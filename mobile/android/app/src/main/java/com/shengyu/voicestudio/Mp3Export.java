@@ -23,8 +23,22 @@ import de.sciss.jump3r.mpg.MPGLib;
 final class Mp3Export {
     private Mp3Export() {}
 
+    private static boolean isDirectMonoPcm16(byte[] wav, int sampleRate) {
+        if (wav == null || wav.length < 44) return false;
+        if (wav[0] != 'R' || wav[1] != 'I' || wav[2] != 'F' || wav[3] != 'F'
+            || wav[8] != 'W' || wav[9] != 'A' || wav[10] != 'V' || wav[11] != 'E'
+            || wav[36] != 'd' || wav[37] != 'a' || wav[38] != 't' || wav[39] != 'a') return false;
+        int audioFormat = (wav[20] & 0xff) | ((wav[21] & 0xff) << 8);
+        int channels = (wav[22] & 0xff) | ((wav[23] & 0xff) << 8);
+        int rate = (wav[24] & 0xff) | ((wav[25] & 0xff) << 8) | ((wav[26] & 0xff) << 16) | ((wav[27] & 0xff) << 24);
+        int bits = (wav[34] & 0xff) | ((wav[35] & 0xff) << 8);
+        return audioFormat == 1 && channels == 1 && rate == sampleRate && bits == 16;
+    }
+
     static byte[] encode(byte[] wav, int sampleRate) throws IOException {
-        short[] samples = WavMerger.parseAndResample(wav, sampleRate);
+        boolean direct = isDirectMonoPcm16(wav, sampleRate);
+        short[] samples = direct ? null : WavMerger.parseAndResample(wav, sampleRate);
+        int totalSamples = direct ? (wav.length - 44) / 2 : samples.length;
         // Android uses the PCM encoder directly because javax.sound is unavailable.
         Lame lame = new Lame();
         GainAnalysis gain = new GainAnalysis();
@@ -66,9 +80,17 @@ final class Mp3Export {
             ByteArrayOutputStream result = new ByteArrayOutputStream();
             int[] pcm = new int[1152];
             byte[] encoded = new byte[8640];
-            for (int offset = 0; offset < samples.length; offset += pcm.length) {
-                int count = Math.min(pcm.length, samples.length - offset);
-                for (int i = 0; i < count; i++) pcm[i] = samples[offset + i] << 16;
+            for (int offset = 0; offset < totalSamples; offset += pcm.length) {
+                int count = Math.min(pcm.length, totalSamples - offset);
+                if (direct) {
+                    for (int i = 0; i < count; i++) {
+                        int pos = 44 + (offset + i) * 2;
+                        short s = (short) ((wav[pos] & 0xff) | (wav[pos + 1] << 8));
+                        pcm[i] = s << 16;
+                    }
+                } else {
+                    for (int i = 0; i < count; i++) pcm[i] = samples[offset + i] << 16;
+                }
                 int length = lame.lame_encode_buffer_int(flags, pcm, pcm, count, encoded, 0, encoded.length);
                 if (length < 0) throw new IOException("MP3 编码失败。");
                 result.write(encoded, 0, length);

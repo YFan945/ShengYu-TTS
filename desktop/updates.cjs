@@ -32,11 +32,14 @@ function createUpdater({ updater, version, log, showMessage, notifyBackground, i
 
   updater.on("error", (error) => {
     log("更新失败 " + error.message);
-    emitState({ state: "error", percent: null, message: "暂时无法检查或下载更新" });
     if (installing && !stopped) {
       installing = false;
+      downloadedVersion = null;
+      emitState({ state: "error", availableVersion: null, percent: null, message: "无法启动更新安装，请重新检查更新" });
       void showMessage({ type: "error", message: "无法启动更新安装。", detail: "请重新检查更新后重试。" });
+      return;
     }
+    emitState({ state: "error", percent: null, message: "暂时无法检查或下载更新" });
   });
   updater.on("update-available", (info) => {
     downloadPercent = 0;

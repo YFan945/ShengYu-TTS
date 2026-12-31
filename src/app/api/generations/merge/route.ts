@@ -58,10 +58,11 @@ export const POST = localApi(async function POST(request: Request) {
     totalBytes += bytes.byteLength;
     if (totalBytes > MAX_MERGED_AUDIO_BYTES) return NextResponse.json({ error: "所选音频超过 160 MB，请分批导出" }, { status: 413 });
     items.push({ bytes, pauseMs: seg.pauseMs });
-    texts.push(seg.text ?? dto.input.text);
+    texts.push(seg.text || dto.input.text);
     if (dto.voiceSnapshot?.name) voiceNames.add(dto.voiceSnapshot.name);
   }
 
+  let createdId: string | null = null;
   try {
     const { wav, timeline } = mixWavSegments(items, 24000);
     if (format === "srt") {
@@ -75,7 +76,7 @@ export const POST = localApi(async function POST(request: Request) {
     }
     const merged = format === "mp3" ? encodeWavAsMp3(wav) : wav;
     const id = crypto.randomUUID();
-    const combinedText = texts.join("\n\n").slice(0, 16000) || "多段拼接音频";
+    const combinedText = texts.filter(Boolean).join("\n\n").trim().slice(0, 16000) || "多段拼接音频";
     const summaryVoices = [...voiceNames].slice(0, 3).join(" / ");
     const snapshotName = parsed.data.title
       ? `${parsed.data.title} · 拼接`
@@ -104,6 +105,7 @@ export const POST = localApi(async function POST(request: Request) {
         description: `由 ${items.length} 段独立合成音频拼接而成`,
       },
     );
+    createdId = id;
 
     const audioPath = await saveGeneratedAudio(id, merged, format);
     await updateGeneration(id, {
@@ -115,6 +117,10 @@ export const POST = localApi(async function POST(request: Request) {
     const saved = await getGeneration(id);
     return NextResponse.json(saved ? toGenerationDto(saved) : { id, status: "completed", audioUrl: `/api/generations/${id}/audio` }, { status: 201 });
   } catch (error) {
-    return NextResponse.json({ error: error instanceof Error ? error.message : "音频拼接失败" }, { status: 400 });
+    const message = error instanceof Error ? error.message : "音频拼接失败";
+    if (createdId) {
+      await updateGeneration(createdId, { status: "failed", error: message, elapsedMs: Date.now() - startedAt }).catch(() => undefined);
+    }
+    return NextResponse.json({ error: message }, { status: 400 });
   }
 });

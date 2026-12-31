@@ -21,6 +21,7 @@ interface AudioDockContextValue {
   compareOpen: boolean;
   playTrack: (next: DockTrack) => void;
   loadTrack: (next: DockTrack) => void;
+  clearTrackIfMatches: (ids: string[]) => void;
   togglePlay: () => void;
   setComparePair: (pair: DockTrack[]) => void;
   setCompareOpen: (open: boolean) => void;
@@ -115,7 +116,12 @@ export function AudioDockProvider({ children }: { children: ReactNode }) {
   const audioRef = useRef<HTMLAudioElement>(null);
   const trackRailRef = useRef<HTMLDivElement>(null);
   const draggingRef = useRef(false);
+  const trackRef = useRef<DockTrack | null>(null);
+  const lastAutoPlayNonceRef = useRef(0);
   const speed = SPEEDS[speedIndex];
+  const speedRef = useRef(speed);
+  useEffect(() => { speedRef.current = speed; }, [speed]);
+  useEffect(() => { trackRef.current = track; }, [track]);
 
   useEffect(() => {
     if (!track?.src) {
@@ -155,32 +161,39 @@ export function AudioDockProvider({ children }: { children: ReactNode }) {
   }, [speed, track?.src]);
 
   useEffect(() => {
-    if (autoPlayNonce === 0 || !track?.src) return;
+    if (autoPlayNonce === 0 || autoPlayNonce === lastAutoPlayNonceRef.current || !track?.src) return;
+    lastAutoPlayNonceRef.current = autoPlayNonce;
     const el = audioRef.current;
     if (!el) return;
-    el.playbackRate = speed;
+    el.playbackRate = speedRef.current;
     void playExclusiveAudio(el).catch(() => setPlaying(false));
-  }, [autoPlayNonce, track?.src, speed]);
+  }, [autoPlayNonce, track?.src]);
 
   const loadTrack = useCallback((next: DockTrack) => {
-    setTrack((current) => (current?.id === next.id && current.src === next.src ? current : next));
+    const current = trackRef.current;
+    if (current?.id === next.id && current.src === next.src) return;
+    trackRef.current = next;
+    setTrack(next);
   }, []);
 
   const playTrack = useCallback((next: DockTrack) => {
-    setTrack((current) => {
-      if (current?.id === next.id && current.src === next.src) {
-        const el = audioRef.current;
-        if (el) {
-          if (!el.paused) el.pause();
-          else void playExclusiveAudio(el).catch(() => setPlaying(false));
+    const current = trackRef.current;
+    if (current?.id === next.id && current.src === next.src) {
+      const el = audioRef.current;
+      if (el) {
+        if (!el.paused) el.pause();
+        else {
+          el.playbackRate = speedRef.current;
+          void playExclusiveAudio(el).catch(() => setPlaying(false));
         }
-        return current;
       }
-      setCurrentTime(0);
-      setDuration(0);
-      setAutoPlayNonce((n) => n + 1);
-      return next;
-    });
+      return;
+    }
+    trackRef.current = next;
+    setTrack(next);
+    setCurrentTime(0);
+    setDuration(0);
+    setAutoPlayNonce((n) => n + 1);
   }, []);
 
   const togglePlay = useCallback(() => {
@@ -194,6 +207,21 @@ export function AudioDockProvider({ children }: { children: ReactNode }) {
     void playExclusiveAudio(el).catch(() => setPlaying(false));
   }, [speed, track?.src]);
 
+  const clearTrackIfMatches = useCallback((ids: string[]) => {
+    const current = trackRef.current;
+    if (!current || !ids.includes(current.id)) return;
+    const el = audioRef.current;
+    if (el) {
+      el.pause();
+      el.currentTime = 0;
+    }
+    trackRef.current = null;
+    setPlaying(false);
+    setCurrentTime(0);
+    setDuration(0);
+    setTrack(null);
+  }, []);
+
   const value = useMemo<AudioDockContextValue>(() => ({
     track,
     playing,
@@ -201,6 +229,7 @@ export function AudioDockProvider({ children }: { children: ReactNode }) {
     compareOpen,
     playTrack,
     loadTrack,
+    clearTrackIfMatches,
     togglePlay,
     setComparePair: (pair) => {
       setComparePair(pair);
@@ -208,7 +237,7 @@ export function AudioDockProvider({ children }: { children: ReactNode }) {
     },
     setCompareOpen,
     setDockVisible,
-  }), [track, playing, comparePair, compareOpen, playTrack, loadTrack, togglePlay]);
+  }), [track, playing, comparePair, compareOpen, playTrack, loadTrack, clearTrackIfMatches, togglePlay]);
 
   function seekToClientX(clientX: number) {
     const rail = trackRailRef.current;
@@ -229,12 +258,19 @@ export function AudioDockProvider({ children }: { children: ReactNode }) {
 
   const showDock = (pathname === "/" && dockVisible) || (pathname === "/history" && Boolean(track));
 
+  useEffect(() => {
+    if (!showDock && audioRef.current && !audioRef.current.paused) {
+      audioRef.current.pause();
+    }
+  }, [showDock]);
+
   const dismissHistoryDock = useCallback(() => {
     const el = audioRef.current;
     if (el) {
       el.pause();
       el.currentTime = 0;
     }
+    trackRef.current = null;
     setPlaying(false);
     setCurrentTime(0);
     setTrack(null);
@@ -287,7 +323,7 @@ export function AudioDockProvider({ children }: { children: ReactNode }) {
         onDurationChange={(e) => setDuration(e.currentTarget.duration || 0)}
         onTimeUpdate={(e) => { if (!draggingRef.current) setCurrentTime(e.currentTarget.currentTime); }}
       />
-      {showDock && compareOpen && comparePair.length === 2 && (
+      {showDock && pathname === "/" && compareOpen && comparePair.length === 2 && (
         <div className="dock-ab-bar" role="region" aria-label="A/B 版本对比">
           <div className="dock-ab-inner">
             <div className="dock-ab-head">
@@ -363,6 +399,9 @@ export function AudioDockProvider({ children }: { children: ReactNode }) {
               if (!draggingRef.current) return;
               draggingRef.current = false;
               if (e.currentTarget.hasPointerCapture(e.pointerId)) e.currentTarget.releasePointerCapture(e.pointerId);
+            }}
+            onPointerCancel={() => {
+              draggingRef.current = false;
             }}
             onKeyDown={(e) => {
               const el = audioRef.current;

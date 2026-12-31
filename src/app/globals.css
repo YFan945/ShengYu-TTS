@@ -3269,12 +3269,16 @@ select option { color: var(--ink); background: var(--surface); }
 .feedback-toast.success { border-color: color-mix(in srgb, var(--success) 40%, var(--line)); color: var(--success); }
 .feedback-toast.warning { border-color: color-mix(in srgb, var(--warning) 40%, var(--line)); color: var(--warning); }
 .feedback-toast.audio-completion {
-  min-width: 280px;
+  top: 18px;
+  bottom: auto;
+  right: 18px;
+  min-width: 0;
+  width: min(340px, calc(100vw / var(--ui-zoom) - 36px));
   max-width: 360px;
   padding: 12px 14px;
   border-color: color-mix(in srgb, var(--success) 34%, var(--line-strong));
   border-radius: 13px;
-  box-shadow: var(--shadow-float);
+  box-shadow: var(--shadow-soft);
   display: flex;
   align-items: flex-start;
   gap: 11px;
@@ -3307,16 +3311,6 @@ select option { color: var(--ink); background: var(--surface); }
   flex-shrink: 0;
 }
 .audio-completion-close:hover { background: var(--surface-muted); color: var(--ink); }
-.feedback-toast.audio-completion {
-  top: 18px;
-  bottom: auto;
-  right: 18px;
-  width: min(340px, calc(100vw / var(--ui-zoom) - 36px));
-  display: flex;
-  align-items: flex-start;
-  gap: 10px;
-  box-shadow: var(--shadow-soft);
-}
 .audio-completion > svg { flex-shrink: 0; color: var(--success); }
 .audio-completion strong { display: block; color: var(--ink); font-size: 14px; }
 .audio-completion strong + div { margin-top: 3px; color: var(--muted); }

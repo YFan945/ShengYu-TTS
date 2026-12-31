@@ -10,7 +10,11 @@ export function SampleAudioButton({ url, compact = false }: { url: string; compa
   async function toggle() {
     if (!audio.current) return;
     if (playing) { audio.current.pause(); audio.current.currentTime = 0; return; }
-    await playExclusiveAudio(audio.current);
+    try {
+      await playExclusiveAudio(audio.current);
+    } catch {
+      setPlaying(false);
+    }
   }
   return <span className={compact ? "preview-control compact sample-control" : "preview-control sample-control"} title="播放克隆时保存的原始录音">
     <audio ref={audio} src={url} preload="none" onPlay={() => setPlaying(true)} onPause={() => setPlaying(false)} onEnded={() => setPlaying(false)} />

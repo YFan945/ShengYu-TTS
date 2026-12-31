@@ -182,11 +182,9 @@ export function SettingsClient() {
     if (next.notificationMode && next.notificationMode !== "never" && typeof window !== "undefined" && "Notification" in window && Notification.permission === "default") {
       void Notification.requestPermission().catch(() => undefined);
     }
-    setSettings((current) => {
-      const value = { ...current, ...next };
-      broadcast(value);
-      return value;
-    });
+    const value = { ...settings, ...next };
+    setSettings(value);
+    broadcast(value);
     void persistPatch(next);
   }
 

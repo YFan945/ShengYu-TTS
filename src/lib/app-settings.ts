@@ -53,8 +53,21 @@ async function atomicWrite(file: string, value: string) {
   }
 }
 
+let settingsWrite = Promise.resolve();
+
 export async function writeAppSettings(settings: AppSettings): Promise<void> {
   await atomicWrite(SETTINGS_FILE, JSON.stringify(settings, null, 2) + "\n");
+}
+
+export function updateAppSettings(partial: Partial<AppSettings>): Promise<AppSettings> {
+  const save = settingsWrite.then(async () => {
+    const current = await readAppSettings();
+    const next = settingsSchema.parse({ ...current, ...partial });
+    await writeAppSettings(next);
+    return next;
+  });
+  settingsWrite = save.then(() => undefined, () => undefined);
+  return save;
 }
 
 function updateEnvText(source: string, values: Record<string, string>): string {

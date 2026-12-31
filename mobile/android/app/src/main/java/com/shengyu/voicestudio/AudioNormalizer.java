@@ -17,6 +17,8 @@ import java.nio.ByteOrder;
 
 /** 与 Web Audio 版本一致：解码、取第一声道、裁剪首尾静音并输出 PCM16 WAV。 */
 final class AudioNormalizer {
+    private static final int MAX_SOURCE_BYTES = 24 * 1024 * 1024;
+    private static final int MAX_DECODED_PCM_BYTES = 16 * 1024 * 1024;
     static final class Result {
         final Uri uri;
         final long durationMs;
@@ -43,23 +45,35 @@ final class AudioNormalizer {
             codec=MediaCodec.createDecoderByType(mime);codec.configure(input,null,null,0);codec.start();
             int sampleRate=input.containsKey(MediaFormat.KEY_SAMPLE_RATE)?input.getInteger(MediaFormat.KEY_SAMPLE_RATE):16000;
             int channels=input.containsKey(MediaFormat.KEY_CHANNEL_COUNT)?input.getInteger(MediaFormat.KEY_CHANNEL_COUNT):1;
-            int encoding=AudioFormat.ENCODING_PCM_16BIT;ByteArrayOutputStream mono=new ByteArrayOutputStream();MediaCodec.BufferInfo info=new MediaCodec.BufferInfo();boolean inputDone=false,outputDone=false;
+            int encoding=AudioFormat.ENCODING_PCM_16BIT;ByteArrayOutputStream mono=new ByteArrayOutputStream();MediaCodec.BufferInfo info=new MediaCodec.BufferInfo();boolean inputDone=false,outputDone=false;int iterations=0;
             while(!outputDone){
+                if(++iterations>200000)throw new IOException("音频解码超时，请更换样本重试。");
                 if(!inputDone){int index=codec.dequeueInputBuffer(10000);if(index>=0){ByteBuffer buffer=codec.getInputBuffer(index);if(buffer==null)continue;int size=extractor.readSampleData(buffer,0);if(size<0){codec.queueInputBuffer(index,0,0,0,MediaCodec.BUFFER_FLAG_END_OF_STREAM);inputDone=true;}else{codec.queueInputBuffer(index,0,size,extractor.getSampleTime(),0);extractor.advance();}}}
                 int out=codec.dequeueOutputBuffer(info,10000);
                 if(out==MediaCodec.INFO_OUTPUT_FORMAT_CHANGED){MediaFormat format=codec.getOutputFormat();if(format.containsKey(MediaFormat.KEY_SAMPLE_RATE))sampleRate=format.getInteger(MediaFormat.KEY_SAMPLE_RATE);if(format.containsKey(MediaFormat.KEY_CHANNEL_COUNT))channels=format.getInteger(MediaFormat.KEY_CHANNEL_COUNT);if(format.containsKey(MediaFormat.KEY_PCM_ENCODING))encoding=format.getInteger(MediaFormat.KEY_PCM_ENCODING);}
-                else if(out>=0){ByteBuffer buffer=codec.getOutputBuffer(out);if(buffer!=null&&info.size>0){buffer.position(info.offset);buffer.limit(info.offset+info.size);appendMono(buffer,channels,encoding,mono);}outputDone=(info.flags&MediaCodec.BUFFER_FLAG_END_OF_STREAM)!=0;codec.releaseOutputBuffer(out,false);}
+                else if(out>=0){ByteBuffer buffer=codec.getOutputBuffer(out);if(buffer!=null&&info.size>0){buffer.position(info.offset);buffer.limit(info.offset+info.size);appendMono(buffer,channels,encoding,mono);if(mono.size()>MAX_DECODED_PCM_BYTES)throw new IOException("音频样本过长，请裁剪为 30 秒以内。");}outputDone=(info.flags&MediaCodec.BUFFER_FLAG_END_OF_STREAM)!=0;codec.releaseOutputBuffer(out,false);}
             }
+            if(sampleRate<1||sampleRate>192000)throw new IOException("无法解析音频采样率。");
             return new Decoded(mono.toByteArray(),sampleRate);
         }finally{if(codec!=null){try{codec.stop();}catch(Exception ignored){}codec.release();}extractor.release();}
     }
 
-    private static byte[] readAll(Context context,Uri source)throws IOException{try(InputStream input=context.getContentResolver().openInputStream(source);ByteArrayOutputStream output=new ByteArrayOutputStream()){if(input==null)throw new IOException("无法读取音频样本。");byte[] buffer=new byte[8192];int count;while((count=input.read(buffer))!=-1)output.write(buffer,0,count);return output.toByteArray();}}
-    private static Decoded decodePcmWav(byte[] bytes){
+    private static byte[] readAll(Context context,Uri source)throws IOException{try(InputStream input=context.getContentResolver().openInputStream(source);ByteArrayOutputStream output=new ByteArrayOutputStream()){if(input==null)throw new IOException("无法读取音频样本。");byte[] buffer=new byte[8192];int count;long total=0;while((count=input.read(buffer))!=-1){total+=count;if(total>MAX_SOURCE_BYTES)throw new IOException("音频样本文件过大，请选择更短的音频。");output.write(buffer,0,count);}return output.toByteArray();}}
+    private static Decoded decodePcmWav(byte[] bytes)throws IOException{
         if(bytes.length<44||bytes[0]!='R'||bytes[1]!='I'||bytes[2]!='F'||bytes[3]!='F'||bytes[8]!='W'||bytes[9]!='A'||bytes[10]!='V'||bytes[11]!='E')return null;
         int offset=12,format=0,channels=0,sampleRate=0,bits=0,dataOffset=-1,dataSize=0;
-        while(offset+8<=bytes.length){int size=leInt(bytes,offset+4);if(bytes[offset]=='f'&&bytes[offset+1]=='m'&&bytes[offset+2]=='t'&&bytes[offset+3]==' '&&size>=16&&offset+24<=bytes.length){format=leShort(bytes,offset+8);channels=leShort(bytes,offset+10);sampleRate=leInt(bytes,offset+12);bits=leShort(bytes,offset+22);}else if(bytes[offset]=='d'&&bytes[offset+1]=='a'&&bytes[offset+2]=='t'&&bytes[offset+3]=='a'){dataOffset=offset+8;dataSize=Math.min(size,bytes.length-dataOffset);break;}offset+=8+size+(size&1);}
-        if(format!=1||channels<1||sampleRate<1||bits!=16||dataOffset<0)return null;int frames=dataSize/(channels*2);byte[] mono=new byte[frames*2];
+        while(offset+8<=bytes.length){
+            int size=leInt(bytes,offset+4);
+            int body=offset+8;
+            if(size<0||size>bytes.length-body)return null;
+            if(bytes[offset]=='f'&&bytes[offset+1]=='m'&&bytes[offset+2]=='t'&&bytes[offset+3]==' '&&size>=16&&body+16<=bytes.length){format=leShort(bytes,body);channels=leShort(bytes,body+2);sampleRate=leInt(bytes,body+4);bits=leShort(bytes,body+14);}
+            else if(bytes[offset]=='d'&&bytes[offset+1]=='a'&&bytes[offset+2]=='t'&&bytes[offset+3]=='a'){dataOffset=body;dataSize=Math.min(size,bytes.length-dataOffset);break;}
+            offset=body+size+(size&1);
+        }
+        if(format!=1||channels<1||channels>32||sampleRate<1||bits!=16||dataOffset<0||dataSize<0)return null;
+        int frames=dataSize/(channels*2);
+        if(frames*2L>MAX_DECODED_PCM_BYTES)throw new IOException("音频样本过长，请裁剪为 30 秒以内。");
+        byte[] mono=new byte[frames*2];
         for(int frame=0;frame<frames;frame++){
             int sum=0;
             for(int ch=0;ch<channels;ch++){int from=dataOffset+(frame*channels+ch)*2;sum+=(short)((bytes[from]&255)|(bytes[from+1]<<8));}

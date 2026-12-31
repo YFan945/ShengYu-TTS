@@ -21,10 +21,15 @@ export const POST = localApi(async function POST(request: Request) {
   if (action === "previews") {
     const rows = await db.select({ id: voiceAssets.id, previewAudioPath: voiceAssets.previewAudioPath }).from(voiceAssets).where(isNotNull(voiceAssets.previewAudioPath));
     if (rows.length) {
-      await Promise.all(rows.map((r) => deleteDataFile(r.previewAudioPath)));
-      await db.update(voiceAssets).set({ previewAudioPath: null }).where(inArray(voiceAssets.id, rows.map((r) => r.id)));
+      const results = await Promise.allSettled(rows.map((r) => deleteDataFile(r.previewAudioPath)));
+      const clearedIds = rows.filter((_, index) => results[index]?.status === "fulfilled").map((r) => r.id);
+      const failures = rows.length - clearedIds.length;
+      if (clearedIds.length) {
+        await db.update(voiceAssets).set({ previewAudioPath: null }).where(inArray(voiceAssets.id, clearedIds));
+      }
+      return NextResponse.json({ ok: failures === 0, count: clearedIds.length, failures });
     }
-    return NextResponse.json({ ok: true, count: rows.length });
+    return NextResponse.json({ ok: true, count: 0, failures: 0 });
   }
   if (action === "failed") {
     const result = await removeGenerationFiles(eq(generations.status, "failed"));

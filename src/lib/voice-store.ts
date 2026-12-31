@@ -19,7 +19,7 @@ export function toVoiceDto(row: VoiceRow): VoiceAssetDto {
     name: row.name, description: row.description, providerVoiceId: row.providerVoiceId,
     language: row.language, gender: row.gender, tags: safeTags(row.tagsJson), authorized: row.authorized,
     favorite: row.favorite, protected: row.protected, hasSample: Boolean(row.samplePath),
-    previewAudioUrl: row.previewAudioPath ? `/api/voices/${row.id}/preview/audio` : null,
+    previewAudioUrl: row.previewAudioPath ? `/api/voices/${row.id}/preview/audio?v=${row.updatedAt}` : null,
     sampleAudioUrl: row.samplePath ? `/api/voices/${row.id}/sample/audio` : null,
     previewText: row.previewText || previewTextFor(row.language), createdAt: row.createdAt, updatedAt: row.updatedAt,
     capabilities: voiceCapabilities(row.kind),
@@ -39,7 +39,7 @@ export function resolveSynthesisRequest(input: SynthesisRequest, voice: VoiceRow
   if (voice.kind === "preset") return { ...shared, mode: "preset", voice: voice.providerVoiceId as GenerationRequest & string, direction: input.direction } as GenerationRequest;
   if (voice.kind === "design") {
     const performance = input.direction ? `\n演绎要求：${input.direction}` : "";
-    return { ...shared, mode: "design", description: `${voice.description}${performance}`, optimizeTextPreview: false };
+    return { ...shared, mode: "design", description: `${voice.description}${performance}`.slice(0, 4000), optimizeTextPreview: false };
   }
   return { ...shared, mode: "clone", voiceAssetId: voice.id, direction: input.direction };
 }

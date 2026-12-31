@@ -1,6 +1,6 @@
 const { app, autoUpdater: electronAutoUpdater, BrowserWindow, Menu, Notification, Tray, dialog, ipcMain, nativeImage, nativeTheme, shell } = require("electron");
 const { spawn } = require("node:child_process");
-const { randomBytes } = require("node:crypto");
+const { createHmac, randomBytes, timingSafeEqual } = require("node:crypto");
 const { createServer } = require("node:net");
 const { existsSync, mkdirSync, readFileSync, writeFileSync, appendFileSync, renameSync, statSync } = require("node:fs");
 const path = require("node:path");
@@ -8,11 +8,19 @@ const http = require("node:http");
 const MIMO_CONSOLE_URL = "https://mimo.mi.com/platform/console/api-keys";
 const { createUpdater, supportsUpdates } = require("./updates.cjs");
 
+function readDataLocationFile(locationFile) {
+  const buf = readFileSync(locationFile);
+  if (buf.length >= 2 && buf[0] === 0xff && buf[1] === 0xfe) {
+    return buf.subarray(2).toString("utf16le").replace(/[\r\n\0]+$/g, "").trim();
+  }
+  return buf.toString("utf8").replace(/^\uFEFF/, "").trim();
+}
+
 function configureUserDataPath() {
   const environmentPath = process.env.SHENGYU_USER_DATA_DIR?.trim();
   const locationFile = path.join(path.dirname(process.execPath), "data-location.txt");
   let configuredPath = environmentPath;
-  if (!configuredPath && existsSync(locationFile)) configuredPath = readFileSync(locationFile, "utf8").trim();
+  if (!configuredPath && existsSync(locationFile)) configuredPath = readDataLocationFile(locationFile);
   if (!configuredPath) configuredPath = path.join(process.env.APPDATA || app.getPath("appData"), "ShengYuVoiceStudio");
   if (!path.isAbsolute(configuredPath)) return;
 
@@ -210,21 +218,27 @@ async function handleWindowClose() {
   }
 
   closePromptOpen = true;
-  const result = await showAppDialog({
-    type: "question",
-    title: "关闭 ShengYu Voice Studio",
-    message: "关闭窗口后要如何运行？",
-    detail: "后台运行会保留系统托盘图标和本地服务；完全退出会停止当前后台活动。",
-    buttons: ["后台运行", "完全退出", "取消"],
-    defaultId: 0,
-    dangerId: 1,
-    cancelId: 2,
-    checkboxLabel: "记住我的选择，可在设置中修改",
-  });
-  closePromptOpen = false;
+  let result;
+  try {
+    result = await showAppDialog({
+      type: "question",
+      title: "关闭 ShengYu Voice Studio",
+      message: "关闭窗口后要如何运行？",
+      detail: "后台运行会保留系统托盘图标和本地服务；完全退出会停止当前后台活动。",
+      buttons: ["后台运行", "完全退出", "取消"],
+      defaultId: 0,
+      dangerId: 1,
+      cancelId: 2,
+      checkboxLabel: "记住我的选择，可在设置中修改",
+    });
+  } finally {
+    closePromptOpen = false;
+  }
   if (result.response === 2) return;
   const nextBehavior = result.response === 0 ? "background" : "exit";
-  if (result.checkboxChecked) saveDesktopSettings({ closeBehavior: nextBehavior });
+  if (result.checkboxChecked) {
+    try { saveDesktopSettings({ closeBehavior: nextBehavior }); } catch (error) { log(`保存关闭偏好失败：${error.message}`); }
+  }
   if (nextBehavior === "background") {
     ensureTray();
     mainWindow?.hide();
@@ -316,11 +330,30 @@ function reservePort() {
   });
 }
 
-function waitForServer(url, timeoutMs = 30000) {
+function waitForServer(url, proc, timeoutMs = 30000) {
   const started = Date.now();
   return new Promise((resolve, reject) => {
+    let settled = false;
+    let retryTimer = null;
+    const finish = (err) => {
+      if (settled) return;
+      settled = true;
+      if (retryTimer) clearTimeout(retryTimer);
+      proc?.off("exit", onEarlyExit);
+      proc?.off("error", onEarlyError);
+      if (err) reject(err);
+      else resolve();
+    };
+    const onEarlyExit = (code) => finish(new Error(`本地服务提前退出（代码 ${code ?? "未知"}）`));
+    const onEarlyError = (error) => finish(new Error(`本地服务启动失败：${error.message}`));
+    proc?.once("exit", onEarlyExit);
+    proc?.once("error", onEarlyError);
+
     const check = () => {
-      const request = http.get(url, { headers: { "x-shengyu-desktop-token": desktopToken } }, (response) => {
+      if (settled) return;
+      const nonce = randomBytes(16).toString("hex");
+      const expectedProof = Buffer.from(createHmac("sha256", desktopToken).update(nonce).digest("hex"), "utf8");
+      const request = http.get(`${url}?nonce=${nonce}`, (response) => {
         response.setEncoding("utf8");
         let body = "";
         response.on("data", (chunk) => {
@@ -331,7 +364,16 @@ function waitForServer(url, timeoutMs = 30000) {
           if (response.statusCode === 200) {
             try {
               const health = JSON.parse(body);
-              if (health.app === "shengyu" && health.ready === true) return resolve();
+              const actualProof = typeof health.proof === "string" ? Buffer.from(health.proof, "utf8") : null;
+              if (
+                health.app === "shengyu" &&
+                health.ready === true &&
+                actualProof &&
+                actualProof.length === expectedProof.length &&
+                timingSafeEqual(actualProof, expectedProof)
+              ) {
+                return finish();
+              }
             } catch { /* Wait until the expected local server is ready. */ }
           }
           retry();
@@ -341,8 +383,9 @@ function waitForServer(url, timeoutMs = 30000) {
       request.on("error", retry);
     };
     const retry = () => {
-      if (Date.now() - started >= timeoutMs) return reject(new Error("本地服务启动超时"));
-      setTimeout(check, 250);
+      if (settled) return;
+      if (Date.now() - started >= timeoutMs) return finish(new Error("本地服务启动超时"));
+      retryTimer = setTimeout(check, 250);
     };
     check();
   });
@@ -367,6 +410,7 @@ async function startLocalServer() {
     SHENGYU_DESKTOP_TOKEN: desktopToken,
     NODE_PATH: [path.join(runtimeRoot, "server", "server_modules"), process.env.NODE_PATH].filter(Boolean).join(path.delimiter),
   };
+  let started = false;
   serverProcess = spawn(nodeExecutable, [serverEntry], {
     cwd: path.dirname(serverEntry),
     env,
@@ -375,13 +419,34 @@ async function startLocalServer() {
   });
   serverProcess.stdout.on("data", (chunk) => log(chunk.toString().trimEnd()));
   serverProcess.stderr.on("data", (chunk) => log(`ERROR ${chunk.toString().trimEnd()}`));
+  serverProcess.once("error", (error) => {
+    log(`本地服务进程错误：${error.message}`);
+    serverProcess = null;
+  });
   serverProcess.once("exit", (code) => {
     log(`本地服务已退出，代码 ${code}`);
     serverProcess = null;
-    if (!quitting && mainWindow) mainWindow.webContents.send("server-exited");
+    if (started && !quitting) {
+      const targetWindow = mainWindow && !mainWindow.isDestroyed() ? mainWindow : null;
+      const boxOptions = {
+        type: "error",
+        title: "声屿本地服务已停止",
+        message: "本地语音服务意外退出，请重新启动声屿。",
+        detail: `退出代码：${code ?? "未知"}`,
+        buttons: ["退出应用"],
+      };
+      const showBox = targetWindow
+        ? dialog.showMessageBox(targetWindow, boxOptions)
+        : dialog.showMessageBox(boxOptions);
+      void showBox.finally(() => {
+        quitting = true;
+        app.quit();
+      });
+    }
   });
   const url = "http://127.0.0.1:" + port;
-  await waitForServer(url + "/api/health/local");
+  await waitForServer(url + "/api/health/local", serverProcess);
+  started = true;
   return url;
 }
 
@@ -474,6 +539,16 @@ async function createWindow() {
   };
   mainWindow.webContents.on("will-navigate", keepLocal);
   mainWindow.webContents.on("will-redirect", keepLocal);
+  mainWindow.webContents.on("did-start-navigation", (_event, _navUrl, isInPlace, isMainFrame) => {
+    if (isMainFrame && !isInPlace) {
+      dialogHostReady = false;
+      settlePendingDialogs();
+    }
+  });
+  mainWindow.webContents.on("render-process-gone", () => {
+    dialogHostReady = false;
+    settlePendingDialogs();
+  });
   mainWindow.webContents.setWindowOpenHandler(({ url: target }) => {
     try {
       const parsed = new URL(target);

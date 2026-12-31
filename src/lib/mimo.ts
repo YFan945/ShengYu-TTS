@@ -2,7 +2,8 @@ import "server-only";
 
 import type { GenerationRequest } from "@/lib/types";
 
-import { DEFAULT_MIMO_BASE, normalizeMimoBase } from "@/lib/mimo-base";
+import { lookup } from "node:dns/promises";
+import { DEFAULT_MIMO_BASE, isBlockedIpAddress, normalizeMimoBase } from "@/lib/mimo-base";
 
 const MAX_RESPONSE_BYTES = 64 * 1024 * 1024;
 const MAX_MODEL_RESPONSE_BYTES = 1024 * 1024;
@@ -82,15 +83,27 @@ function abortableDelay(ms: number, signal?: AbortSignal): Promise<void> {
   });
 }
 
-async function mimoFetch(path: string, init: RequestInit, externalSignal?: AbortSignal): Promise<Response> {
+async function mimoFetch(path: string, init: RequestInit, externalSignal?: AbortSignal, timeoutMs = 180_000): Promise<Response> {
   const apiKey = process.env.MIMO_API_KEY;
   if (!apiKey) throw new MimoApiError("尚未配置语音服务 API Key，请先在设置中填写。", 401);
 
   const base = getMimoBase();
+  if (process.env.NODE_ENV !== "test") {
+    const hostname = new URL(base).hostname;
+    let resolved: Array<{ address: string }> = [];
+    try {
+      resolved = await lookup(hostname, { all: true });
+    } catch {
+      // Allow fetch to handle/report DNS errors (or mocked fetch in tests).
+    }
+    if (resolved.some((entry) => isBlockedIpAddress(entry.address))) {
+      throw new MimoApiError("语音服务地址解析为私有内网或回环地址，已拒绝连接。", 400);
+    }
+  }
   let lastError: MimoApiError | undefined;
   for (let attempt = 0; attempt < 3; attempt += 1) {
     externalSignal?.throwIfAborted();
-    const timeout = AbortSignal.timeout(180_000);
+    const timeout = AbortSignal.timeout(timeoutMs);
     const signal = externalSignal ? AbortSignal.any([externalSignal, timeout]) : timeout;
     let response: Response;
     try {
@@ -207,7 +220,7 @@ export async function checkMimoHealth() {
   const configured = Boolean(process.env.MIMO_API_KEY);
   if (!configured) return { configured: false, reachable: false, models: [], message: "未配置语音服务 API Key" };
   try {
-    const response = await mimoFetch("/models", { method: "GET" }, AbortSignal.timeout(8000));
+    const response = await mimoFetch("/models", { method: "GET" }, undefined, 8000);
     const body = await readMimoJson(response, MAX_MODEL_RESPONSE_BYTES) as { data?: Array<{ id: string }> };
     const wanted = new Set(["mimo-v2.5-tts", "mimo-v2.5-tts-voicedesign", "mimo-v2.5-tts-voiceclone"]);
     return {

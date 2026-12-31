@@ -91,46 +91,7 @@ if (-not $SkipPublish) {
     Invoke-Native 'GitHub CLI 未登录，请先运行 gh auth login' { gh auth status | Out-Null }
 }
 
-Step "版本升级：$currentVersion -> $Version (Android versionCode=$versionCode)"
-
-# 2. Update version across all project files (strictly root version, never third-party deps)
-$escapedCurrent = [regex]::Escape($currentVersion)
-
-foreach ($rel in @('package.json', 'desktop\package.json')) {
-    $file = Join-Path $root $rel
-    $text = Read-Utf8 $file
-    $updated = [regex]::Replace($text, '("version"\s*:\s*")' + $escapedCurrent + '(")', "`${1}$Version`$2", 1)
-    Write-Utf8 $file $updated
-}
-
-foreach ($rel in @('package-lock.json', 'desktop\package-lock.json')) {
-    $file = Join-Path $root $rel
-    if (Test-Path -LiteralPath $file) {
-        $text = Read-Utf8 $file
-        # 仅精确替换根对象与 packages[""] 两处的版本号，绝不误改第三方子依赖
-        $updated = [regex]::Replace($text, '("version"\s*:\s*")' + $escapedCurrent + '(")', "`${1}$Version`$2", 1)
-        $updated = [regex]::Replace($updated, '("packages"\s*:\s*\{\s*""\s*:\s*\{[\s\S]*?"version"\s*:\s*")' + $escapedCurrent + '(")', "`${1}$Version`$2", 1)
-        Write-Utf8 $file $updated
-    }
-}
-
-$gradleFile = Join-Path $root 'mobile\android\app\build.gradle'
-$gradleText = Read-Utf8 $gradleFile
-$gradleText = [regex]::Replace($gradleText, 'versionCode\s+\d+', "versionCode $versionCode")
-$gradleText = [regex]::Replace($gradleText, 'versionName\s+"[^"]+"', "versionName `"$Version`"")
-Write-Utf8 $gradleFile $gradleText
-
-$apkScriptFile = Join-Path $root 'mobile\android\build-apk.ps1'
-$apkScriptText = Read-Utf8 $apkScriptFile
-$apkScriptText = [regex]::Replace($apkScriptText, 'ShengYu-Android-[0-9]+\.[0-9]+\.[0-9]+\.apk', "ShengYu-Android-$Version.apk")
-Write-Utf8 $apkScriptFile $apkScriptText $true
-
-$stringsFile = Join-Path $root 'mobile\android\app\src\main\res\values\strings.xml'
-$stringsText = Read-Utf8 $stringsFile
-$stringsText = [regex]::Replace($stringsText, '(<string name="settings_version_default">)版本 [^<]+(</string>)', "`${1}版本 $Version`$2")
-Write-Utf8 $stringsFile $stringsText
-
-# 3. Verify typecheck, lint, unit tests, desktop updater tests, Android parity
+# 2. Verify typecheck, lint, unit tests, desktop updater tests, Android parity before mutating version files
 Step '执行代码校验（typecheck / lint / test / updates.test / android parity）'
 npm run typecheck
 if ($LASTEXITCODE -ne 0) { throw 'typecheck 失败' }
@@ -145,35 +106,106 @@ if (-not $SkipAndroid) {
     if ($LASTEXITCODE -ne 0) { throw 'Android 一致性契约检查失败' }
 }
 
-# 4. Build Desktop & Android artifacts
-$assets = @()
-if (-not $SkipDesktop) {
-    Step "构建 Windows 桌面安装包 (v$Version)"
-    npm run desktop:dist
-    if ($LASTEXITCODE -ne 0) { throw 'Windows 桌面端打包失败' }
-    $assets += @(
-        (Join-Path $root "dist-desktop\ShengYu-Setup-$Version.exe"),
-        (Join-Path $root "dist-desktop\ShengYu-Setup-$Version.exe.blockmap"),
-        (Join-Path $root "dist-desktop\latest.yml")
-    )
-    # 自动清理 dist-desktop 中更早版本的历史安装包，防止磁盘堆积
-    Get-ChildItem (Join-Path $root 'dist-desktop') -File -ErrorAction SilentlyContinue | Where-Object {
-        $_.Name -match '^ShengYu-(Setup|Portable)-' -and $_.Name -notlike "*$Version*"
-    } | Remove-Item -Force -ErrorAction SilentlyContinue
+Step "版本升级：$currentVersion -> $Version (Android versionCode=$versionCode)"
+
+# 3. Update version across all project files (strictly root version, never third-party deps) with rollback on build failure
+$escapedCurrent = [regex]::Escape($currentVersion)
+$versionFiles = @(
+    @{ Path = (Join-Path $root 'package.json'); Bom = $false },
+    @{ Path = (Join-Path $root 'desktop\package.json'); Bom = $false },
+    @{ Path = (Join-Path $root 'package-lock.json'); Bom = $false },
+    @{ Path = (Join-Path $root 'desktop\package-lock.json'); Bom = $false },
+    @{ Path = (Join-Path $root 'mobile\android\app\build.gradle'); Bom = $false },
+    @{ Path = (Join-Path $root 'mobile\android\build-apk.ps1'); Bom = $true },
+    @{ Path = (Join-Path $root 'mobile\android\app\src\main\res\values\strings.xml'); Bom = $false }
+)
+$snapshots = @{}
+foreach ($entry in $versionFiles) {
+    if (Test-Path -LiteralPath $entry.Path) {
+        $snapshots[$entry.Path] = @{ Content = (Read-Utf8 $entry.Path); Bom = $entry.Bom }
+    }
 }
 
-if (-not $SkipAndroid) {
-    Step "构建 Android 安装包 (v$Version)"
-    npm run mobile:android:build
-    if ($LASTEXITCODE -ne 0) { throw 'Android APK 打包失败' }
-    $assets += (Join-Path $root "dist-mobile\ShengYu-Android-$Version.apk")
-    Get-ChildItem (Join-Path $root 'dist-mobile') -File -ErrorAction SilentlyContinue | Where-Object {
-        $_.Name -match '^ShengYu-Android-.*\.apk$' -and $_.Name -notlike "*$Version*"
-    } | Remove-Item -Force -ErrorAction SilentlyContinue
+function Replace-Once([string]$Text, [string]$Pattern, [string]$Replacement, [string]$Label) {
+    $rx = [regex]$Pattern
+    if (-not $rx.IsMatch($Text)) {
+        throw "未能在 $Label 中匹配预期版本号（$currentVersion）"
+    }
+    return $rx.Replace($Text, $Replacement, 1)
 }
 
-foreach ($asset in $assets) {
-    if (-not (Test-Path -LiteralPath $asset)) { throw "缺少构建产物：$asset" }
+try {
+    foreach ($rel in @('package.json', 'desktop\package.json')) {
+        $file = Join-Path $root $rel
+        $text = Read-Utf8 $file
+        $updated = Replace-Once $text ('("version"\s*:\s*")' + $escapedCurrent + '(")') "`${1}$Version`$2" $rel
+        Write-Utf8 $file $updated
+    }
+
+    foreach ($rel in @('package-lock.json', 'desktop\package-lock.json')) {
+        $file = Join-Path $root $rel
+        if (Test-Path -LiteralPath $file) {
+            $text = Read-Utf8 $file
+            # 仅精确替换根对象与 packages[""] 两处的版本号，绝不误改第三方子依赖
+            $updated = Replace-Once $text ('("version"\s*:\s*")' + $escapedCurrent + '(")') "`${1}$Version`$2" "$rel (root)"
+            $updated = Replace-Once $updated ('("packages"\s*:\s*\{\s*""\s*:\s*\{[\s\S]*?"version"\s*:\s*")' + $escapedCurrent + '(")') "`${1}$Version`$2" "$rel (packages)"
+            Write-Utf8 $file $updated
+        }
+    }
+
+    $gradleFile = Join-Path $root 'mobile\android\app\build.gradle'
+    $gradleText = Read-Utf8 $gradleFile
+    $gradleText = [regex]::Replace($gradleText, 'versionCode\s+\d+', "versionCode $versionCode")
+    $gradleText = [regex]::Replace($gradleText, 'versionName\s+"[^"]+"', "versionName `"$Version`"")
+    Write-Utf8 $gradleFile $gradleText
+
+    $apkScriptFile = Join-Path $root 'mobile\android\build-apk.ps1'
+    $apkScriptText = Read-Utf8 $apkScriptFile
+    $apkScriptText = [regex]::Replace($apkScriptText, 'ShengYu-Android-[0-9]+\.[0-9]+\.[0-9]+\.apk', "ShengYu-Android-$Version.apk")
+    Write-Utf8 $apkScriptFile $apkScriptText $true
+
+    $stringsFile = Join-Path $root 'mobile\android\app\src\main\res\values\strings.xml'
+    $stringsText = Read-Utf8 $stringsFile
+    $stringsText = [regex]::Replace($stringsText, '(<string name="settings_version_default">)版本 [^<]+(</string>)', "`${1}版本 $Version`$2")
+    Write-Utf8 $stringsFile $stringsText
+
+    # 4. Build Desktop & Android artifacts
+    $assets = @()
+    if (-not $SkipDesktop) {
+        Step "构建 Windows 桌面安装包 (v$Version)"
+        npm run desktop:dist
+        if ($LASTEXITCODE -ne 0) { throw 'Windows 桌面端打包失败' }
+        $assets += @(
+            (Join-Path $root "dist-desktop\ShengYu-Setup-$Version.exe"),
+            (Join-Path $root "dist-desktop\ShengYu-Setup-$Version.exe.blockmap"),
+            (Join-Path $root "dist-desktop\latest.yml")
+        )
+        # 自动清理 dist-desktop 中更早版本的历史安装包，防止磁盘堆积
+        Get-ChildItem (Join-Path $root 'dist-desktop') -File -ErrorAction SilentlyContinue | Where-Object {
+            $_.Name -match '^ShengYu-(Setup|Portable)-' -and $_.Name -notlike "*$Version*"
+        } | Remove-Item -Force -ErrorAction SilentlyContinue
+    }
+
+    if (-not $SkipAndroid) {
+        Step "构建 Android 安装包 (v$Version)"
+        npm run mobile:android:build
+        if ($LASTEXITCODE -ne 0) { throw 'Android APK 打包失败' }
+        $assets += (Join-Path $root "dist-mobile\ShengYu-Android-$Version.apk")
+        Get-ChildItem (Join-Path $root 'dist-mobile') -File -ErrorAction SilentlyContinue | Where-Object {
+            $_.Name -match '^ShengYu-Android-.*\.apk$' -and $_.Name -notlike "*$Version*"
+        } | Remove-Item -Force -ErrorAction SilentlyContinue
+    }
+
+    foreach ($asset in $assets) {
+        if (-not (Test-Path -LiteralPath $asset)) { throw "缺少构建产物：$asset" }
+    }
+} catch {
+    Write-Host "`n[回滚] 构建或版本号更新失败，正在恢复版本号文件..." -ForegroundColor Yellow
+    foreach ($path in $snapshots.Keys) {
+        $snap = $snapshots[$path]
+        Write-Utf8 $path $snap.Content $snap.Bom
+    }
+    throw
 }
 
 # 生成 SHA256SUMS.txt 校验清单

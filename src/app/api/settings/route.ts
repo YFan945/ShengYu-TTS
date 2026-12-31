@@ -1,7 +1,7 @@
 import { localApi, readApiJson } from "@/lib/request-security";
 import { NextResponse } from "next/server";
 import { z } from "zod";
-import { publicConnectionSettings, readAppSettings, settingsSchema, updateMimoConfiguration, writeAppSettings } from "@/lib/app-settings";
+import { publicConnectionSettings, readAppSettings, updateAppSettings, updateMimoConfiguration } from "@/lib/app-settings";
 import { normalizeMimoBase } from "@/lib/mimo-base";
 
 export const runtime = "nodejs";
@@ -47,8 +47,6 @@ export const PATCH = localApi(async function PATCH(request: Request) {
       apiBase: apiBase ?? currentConnection.apiBase,
     });
   }
-  const currentSettings = await readAppSettings();
-  const nextSettings = settingsSchema.parse({ ...currentSettings, ...definedPartial });
-  await writeAppSettings(nextSettings);
+  const nextSettings = await updateAppSettings(definedPartial);
   return NextResponse.json({ settings: nextSettings, connection: publicConnectionSettings() });
 });

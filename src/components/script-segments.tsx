@@ -683,6 +683,7 @@ export function ScriptSegmentsEditor({
                           value={voiceObj ? seg.voiceAssetId : ""}
                           onChange={(e) => updateSegment(seg.id, { voiceAssetId: e.target.value }, true)}
                         >
+                          <option value="" disabled>请选择音色</option>
                           {voices.map((voice) => (
                             <option key={voice.id} value={voice.id}>{voice.name}</option>
                           ))}
@@ -692,6 +693,7 @@ export function ScriptSegmentsEditor({
                         <span>句尾停顿 (ms)</span>
                         <input
                           type="number"
+                          disabled={busy}
                           min={0}
                           max={5000}
                           step={50}

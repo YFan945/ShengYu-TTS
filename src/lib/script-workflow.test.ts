@@ -136,6 +136,27 @@ describe("多角色脚本", () => {
     );
     expect(updated[0].direction).toBe("温柔明朗，小跑着追上来，略带喘气");
     expect(updated[2].direction).toBe("温柔明朗");
+
+    // 原本没有全局导演词的角色新增全局导演词时，应保留单句括号提示词；空角色/带空格角色也能按旁白匹配。
+    const noBaseSegments: ScriptSegment[] = [
+      { id: "a", role: "小女孩", voiceAssetId: "v-bt", direction: "", text: "第一句", pauseMs: 300 },
+      { id: "b", role: "小女孩 ", voiceAssetId: "v-bt", direction: "压低声音", text: "第二句", pauseMs: 300 },
+      { id: "c", role: "", voiceAssetId: "v-bt", direction: "", text: "旁白句", pauseMs: 300 },
+    ];
+    const withGlobal = applyRoleTemplate(noBaseSegments, "小女孩", "v-sd", "清脆好奇");
+    expect(withGlobal[0].direction).toBe("清脆好奇");
+    expect(withGlobal[1].direction).toBe("清脆好奇，压低声音");
+    const narratorUpdated = applyRoleTemplate(withGlobal, "旁白", "v-sd", "温暖舒缓");
+    expect(narratorUpdated[2]).toMatchObject({ voiceAssetId: "v-sd", direction: "温暖舒缓" });
+
+    // 仅更改角色音色（导演词不变）时，应保留各句自定义导演词不被覆盖。
+    const customLines: ScriptSegment[] = [
+      { id: "x", role: "旅人", voiceAssetId: "v-bt", direction: "温暖", text: "一", pauseMs: 300 },
+      { id: "y", role: "旅人", voiceAssetId: "v-bt", direction: "激动", text: "二", pauseMs: 300 },
+    ];
+    const voiceOnly = applyRoleTemplate(customLines, "旅人", "v-sd", "温暖", "温暖");
+    expect(voiceOnly[0]).toMatchObject({ voiceAssetId: "v-sd", direction: "温暖" });
+    expect(voiceOnly[1]).toMatchObject({ voiceAssetId: "v-sd", direction: "激动" });
   });
 
 
@@ -146,6 +167,23 @@ describe("多角色脚本", () => {
       .rejects.toThrow("备份包含不支持的条目");
     await expect(restoreBackup(zipSync({ "manifest.json": new Uint8Array(MAX_BACKUP_MANIFEST_BYTES + 1) })))
       .rejects.toThrow("备份解压大小超过限制");
+
+    // 拒绝将 HTML/脚本伪装为音色样本导入（防存储型 XSS）
+    const xssManifest = {
+      version: 1,
+      createdAt: Date.now(),
+      tables: {
+        projects: [],
+        voices: [{ id: "v-xss", kind: "clone", name: "恶意", description: "", samplePath: "voices/evil.mp3", mimeType: "text/html", protected: false }],
+        generations: [],
+        consents: [],
+      },
+      files: ["voices/evil.mp3"],
+    };
+    await expect(restoreBackup(zipSync({
+      "manifest.json": strToU8(JSON.stringify(xssManifest)),
+      "files/voices/evil.mp3": strToU8("<script>alert(1)</script>"),
+    }))).rejects.toThrow("不是有效的 MP3 或 WAV 音频");
   });
 
   it("恢复 Android 备份并再次恢复 Web ZIP，项目中的分段、音色与音频保持关联", async () => {

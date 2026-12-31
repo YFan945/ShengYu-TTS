@@ -68,17 +68,20 @@ export function GenerationDetailDrawer({
   onCopyError?: (message: string) => void;
 }) {
   const closeRef = useRef<HTMLButtonElement>(null);
+  const onCloseRef = useRef(onClose);
+  useEffect(() => { onCloseRef.current = onClose; }, [onClose]);
   const [copiedId, setCopiedId] = useState<string | null>(null);
+  const detailId = detail?.id ?? null;
 
   useEffect(() => {
-    if (!detail) return;
+    if (!detailId) return;
     closeRef.current?.focus();
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") onClose();
+      if (event.key === "Escape") onCloseRef.current();
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [detail, onClose]);
+  }, [detailId]);
 
   if (!detail) return null;
 
