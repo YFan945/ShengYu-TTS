@@ -83,26 +83,29 @@ function abortableDelay(ms: number, signal?: AbortSignal): Promise<void> {
   });
 }
 
+async function assertPublicHostname(base: string): Promise<void> {
+  if (process.env.NODE_ENV === "test") return;
+  const hostname = new URL(base).hostname;
+  let resolved: Array<{ address: string }>;
+  try {
+    resolved = await lookup(hostname, { all: true });
+  } catch {
+    throw new MimoApiError("无法解析语音服务地址，请检查网络或 Base URL。", 503);
+  }
+  if (!resolved.length || resolved.some((entry) => isBlockedIpAddress(entry.address))) {
+    throw new MimoApiError("语音服务地址解析为私有内网或回环地址，已拒绝连接。", 400);
+  }
+}
+
 async function mimoFetch(path: string, init: RequestInit, externalSignal?: AbortSignal, timeoutMs = 180_000): Promise<Response> {
   const apiKey = process.env.MIMO_API_KEY;
   if (!apiKey) throw new MimoApiError("尚未配置语音服务 API Key，请先在设置中填写。", 401);
 
   const base = getMimoBase();
-  if (process.env.NODE_ENV !== "test") {
-    const hostname = new URL(base).hostname;
-    let resolved: Array<{ address: string }> = [];
-    try {
-      resolved = await lookup(hostname, { all: true });
-    } catch {
-      // Allow fetch to handle/report DNS errors (or mocked fetch in tests).
-    }
-    if (resolved.some((entry) => isBlockedIpAddress(entry.address))) {
-      throw new MimoApiError("语音服务地址解析为私有内网或回环地址，已拒绝连接。", 400);
-    }
-  }
   let lastError: MimoApiError | undefined;
   for (let attempt = 0; attempt < 3; attempt += 1) {
     externalSignal?.throwIfAborted();
+    await assertPublicHostname(base);
     const timeout = AbortSignal.timeout(timeoutMs);
     const signal = externalSignal ? AbortSignal.any([externalSignal, timeout]) : timeout;
     let response: Response;

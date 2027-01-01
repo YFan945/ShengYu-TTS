@@ -22,6 +22,50 @@ type AndroidBackupManifest = {
 };
 
 const RESTORE_DIRS = new Set(["audio", "voices", "previews"]);
+const MAX_RESTORE_SCRIPT_LEN = 200_000;
+const MAX_RESTORE_SEGMENTS_LEN = 500_000;
+const MAX_RESTORE_JSON_LEN = 16_000;
+const MAX_RESTORE_ERROR_LEN = 2_000;
+
+function boundedString(value: unknown, maxLen: number, fallback = ""): string {
+  return typeof value === "string" ? value.slice(0, maxLen) : fallback;
+}
+
+function boundedFiniteNumber(value: unknown, fallback: number): number;
+function boundedFiniteNumber(value: unknown, fallback: null): number | null;
+function boundedFiniteNumber(value: unknown, fallback: number | null): number | null {
+  return typeof value === "number" && Number.isFinite(value) ? value : fallback;
+}
+
+function safeJsonString(value: unknown, maxLen: number, fallback: string | null): string | null {
+  if (typeof value !== "string" || !value || value.length > maxLen) return fallback;
+  try {
+    JSON.parse(value);
+    return value;
+  } catch {
+    return fallback;
+  }
+}
+
+function safeTagsArrayJson(value: unknown): string {
+  if (typeof value === "string") {
+    try {
+      const parsed: unknown = JSON.parse(value);
+      if (Array.isArray(parsed)) {
+        const cleaned = Array.from(
+          new Set(parsed.filter((item): item is string => typeof item === "string").map((item) => item.trim().slice(0, 20)).filter(Boolean)),
+        ).slice(0, 8);
+        return JSON.stringify(cleaned);
+      }
+    } catch {
+      const cleaned = Array.from(
+        new Set(value.split(",").map((item) => item.trim().slice(0, 20)).filter(Boolean)),
+      ).slice(0, 8);
+      return JSON.stringify(cleaned);
+    }
+  }
+  return "[]";
+}
 
 async function dirSize(path: string): Promise<number> {
   try {
@@ -128,7 +172,21 @@ export async function restoreBackup(bytes: Uint8Array) {
     throw new Error(error instanceof Error ? "无法恢复备份：" + error.message : "备份 ZIP 无法解压");
   }
   const raw = entries["manifest.json"]; if (!raw) throw new Error("备份缺少 manifest.json");
-  const parsedManifest = JSON.parse(strFromU8(raw)) as Partial<BackupManifest & AndroidBackupManifest>;
+  if (raw.byteLength > MAX_BACKUP_MANIFEST_BYTES) throw new Error("备份清单超过大小限制");
+  let actualTotalBytes = 0;
+  for (const [entryName, content] of Object.entries(entries)) {
+    const entryLimit = entryName === "manifest.json" ? MAX_BACKUP_MANIFEST_BYTES : MAX_BACKUP_MEDIA_BYTES;
+    actualTotalBytes += content.byteLength;
+    if (content.byteLength > entryLimit || actualTotalBytes > MAX_BACKUP_BYTES) {
+      throw new Error("备份实际解压大小超过限制");
+    }
+  }
+  let parsedManifest: Partial<BackupManifest & AndroidBackupManifest>;
+  try {
+    parsedManifest = JSON.parse(strFromU8(raw)) as Partial<BackupManifest & AndroidBackupManifest>;
+  } catch {
+    throw new Error("备份清单 JSON 格式无效");
+  }
   if (!parsedManifest || typeof parsedManifest !== "object") throw new Error("备份清单格式无效");
   const isWebManifest = parsedManifest.version === 1 && Boolean(parsedManifest.tables);
   const isAndroidManifest = typeof parsedManifest.schemaVersion === "number" && parsedManifest.schemaVersion === 2 && (Array.isArray(parsedManifest.projects) || Array.isArray(parsedManifest.voices) || Array.isArray(parsedManifest.generations));
@@ -170,57 +228,69 @@ export async function restoreBackup(bytes: Uint8Array) {
     const now = Date.now();
     if (isAndroidManifest) {
       const manifest = parsedManifest as AndroidBackupManifest;
-      for (const item of manifest.voices || []) {
+      const androidProjects = Array.isArray(manifest.projects) ? manifest.projects : [];
+      const androidVoices = Array.isArray(manifest.voices) ? manifest.voices : [];
+      const androidGenerations = Array.isArray(manifest.generations) ? manifest.generations : [];
+      for (const item of androidVoices) {
         if (!item || typeof item !== "object" || item.protected) continue;
-        if (item.archiveSamplePath && !fileMap.has(item.archiveSamplePath)) {
+        if (typeof item.archiveSamplePath === "string" && item.archiveSamplePath && !fileMap.has(item.archiveSamplePath)) {
           const saved = await writeRestoredEntry(item.archiveSamplePath, item.archiveSamplePath, true);
           if (saved) fileMap.set(item.archiveSamplePath, saved);
         }
-        if (item.archivePreviewPath && !fileMap.has(item.archivePreviewPath)) {
+        if (typeof item.archivePreviewPath === "string" && item.archivePreviewPath && !fileMap.has(item.archivePreviewPath)) {
           const saved = await writeRestoredEntry(item.archivePreviewPath, item.archivePreviewPath);
           if (saved) fileMap.set(item.archivePreviewPath, saved);
         }
       }
-      for (const item of manifest.generations || []) {
-        if (item.archiveAudioPath && !fileMap.has(item.archiveAudioPath)) {
+      for (const item of androidGenerations) {
+        if (!item || typeof item !== "object") continue;
+        if (typeof item.archiveAudioPath === "string" && item.archiveAudioPath && !fileMap.has(item.archiveAudioPath)) {
           const saved = await writeRestoredEntry(item.archiveAudioPath, item.archiveAudioPath);
           if (saved) fileMap.set(item.archiveAudioPath, saved);
         }
       }
 
+      let restoredProjects = 0;
       let restoredVoices = 0;
+      let restoredGenerations = 0;
       db.transaction((tx) => {
-        for (const item of manifest.projects || []) {
+        for (const item of androidProjects) {
+          if (!item || typeof item !== "object") continue;
           const id = crypto.randomUUID();
-          if (item.id) projectIds.set(item.id, id);
-          projectDrafts.push({ id, voiceId: item.voiceId || null, segments: item.segmentsJson || null });
+          if (typeof item.id === "string" && item.id) projectIds.set(item.id, id);
+          const voiceId = typeof item.voiceId === "string" && item.voiceId ? item.voiceId.slice(0, 128) : null;
+          const segmentsJson = safeJsonString(item.segmentsJson, MAX_RESTORE_SEGMENTS_LEN, null);
+          projectDrafts.push({ id, voiceId, segments: segmentsJson });
+          restoredProjects += 1;
+          const titleBase = boundedString(item.title, 100).trim() || "移动端项目";
           tx.insert(projects).values({
             id,
-            title: `${item.title || "移动端项目"} · 恢复`,
-            script: item.script || "",
+            title: `${titleBase} · 恢复`,
+            script: boundedString(item.script, MAX_RESTORE_SCRIPT_LEN),
             defaultMode: item.defaultMode === "design" || item.defaultMode === "clone" ? item.defaultMode : "preset",
-            voiceAssetId: item.voiceId || null,
-            direction: item.direction || "",
-            segmentsJson: item.segmentsJson || null,
-            createdAt: item.updatedAt || now,
+            voiceAssetId: voiceId,
+            direction: boundedString(item.direction, 4000),
+            segmentsJson,
+            createdAt: boundedFiniteNumber(item.updatedAt, now),
             updatedAt: now,
           }).run();
         }
-        for (const item of manifest.voices || []) {
-          if (item.protected) continue;
+        for (const item of androidVoices) {
+          if (!item || typeof item !== "object" || item.protected) continue;
           const id = crypto.randomUUID();
-          if (item.id) voiceIds.set(item.id, id);
+          if (typeof item.id === "string" && item.id) voiceIds.set(item.id, id);
           restoredVoices += 1;
           const kind = item.kind === "clone" ? "clone" : "design";
-          const samplePath = item.archiveSamplePath ? fileMap.get(item.archiveSamplePath) || null : null;
-          const previewAudioPath = item.archivePreviewPath ? fileMap.get(item.archivePreviewPath) || null : null;
-          const tags = (item.tags || "").split(",").map((t) => t.trim()).filter(Boolean);
+          const samplePath = typeof item.archiveSamplePath === "string" ? fileMap.get(item.archiveSamplePath) || null : null;
+          const previewAudioPath = typeof item.archivePreviewPath === "string" ? fileMap.get(item.archivePreviewPath) || null : null;
+          const descSource = kind === "design" ? (boundedString(item.value, 4000) || boundedString(item.description, 4000)) : boundedString(item.description, 4000);
+          const nameBase = boundedString(item.name, 72).trim() || "移动端音色";
           tx.insert(voiceAssets).values({
             id,
             kind,
-            name: `${item.name || "移动端音色"} · 恢复`.slice(0, 80),
-            description: (kind === "design" ? (item.value || item.description) : item.description) || "",
-            recipeJson: kind === "design" ? JSON.stringify({ description: item.value || item.description || "" }) : null,
+            name: `${nameBase} · 恢复`.slice(0, 80),
+            description: descSource,
+            recipeJson: kind === "design" ? JSON.stringify({ description: descSource }) : null,
             samplePath,
             mimeType: samplePath ? (samplePath.endsWith(".mp3") ? "audio/mpeg" : "audio/wav") : null,
             authorized: Boolean(item.authorized),
@@ -228,54 +298,61 @@ export async function restoreBackup(bytes: Uint8Array) {
             origin: "user",
             providerVoiceId: null,
             language: item.language === "en" ? "en" : "zh",
-            gender: item.gender || "neutral",
-            tagsJson: JSON.stringify(tags),
-            previewText: item.previewText || null,
+            gender: item.gender === "female" || item.gender === "male" ? item.gender : "neutral",
+            tagsJson: safeTagsArrayJson(item.tags),
+            previewText: typeof item.previewText === "string" && item.previewText ? item.previewText.slice(0, 16000) : null,
             previewAudioPath,
             protected: false,
-            createdAt: item.createdAt || now,
+            createdAt: boundedFiniteNumber(item.createdAt, now),
             updatedAt: now,
           }).run();
           if (kind === "clone" && item.authorized) {
-            tx.insert(consentRecords).values({ id: crypto.randomUUID(), voiceAssetId: id, statementVersion: "voice-consent-v1", confirmedAt: item.createdAt || now }).run();
+            tx.insert(consentRecords).values({ id: crypto.randomUUID(), voiceAssetId: id, statementVersion: "voice-consent-v1", confirmedAt: boundedFiniteNumber(item.createdAt, now) }).run();
           }
         }
-        for (const item of manifest.generations || []) {
+        for (const item of androidGenerations) {
+          if (!item || typeof item !== "object") continue;
           const id = crypto.randomUUID();
+          restoredGenerations += 1;
           const mode = item.mode === "design" ? "design" : item.mode === "clone" ? "clone" : "preset";
           const format = item.format === "mp3" ? "mp3" : item.format === "pcm16" ? "pcm16" : "wav";
-          const mappedVoiceId = item.voiceId ? voiceIds.get(item.voiceId) || item.voiceId : null;
-          const projectId = item.projectId ? projectIds.get(item.projectId) || null : null;
+          const mappedVoiceId = typeof item.voiceId === "string" && item.voiceId ? voiceIds.get(item.voiceId) || item.voiceId.slice(0, 128) : null;
+          const projectId = typeof item.projectId === "string" && item.projectId ? projectIds.get(item.projectId) || null : null;
+          const safeText = boundedString(item.text, 16000);
+          const safeDirection = boundedString(item.direction, 4000);
+          const safeVoiceName = boundedString(item.voiceName, 80).trim() || "移动端音色";
           const inputPayload = mode === "design"
-            ? { mode: "design", text: item.text || "", description: item.direction || item.voiceName || "自定义音色", optimizeTextPreview: !item.text, format }
+            ? { mode: "design", text: safeText, description: safeDirection || safeVoiceName || "自定义音色", optimizeTextPreview: !safeText, format }
             : mode === "clone"
-              ? { mode: "clone", text: item.text || "移动端音频", voiceAssetId: mappedVoiceId || "restored", direction: item.direction || "", format }
-              : { mode: "preset", text: item.text || "移动端音频", voice: "mimo_default", direction: item.direction || "", format };
-          const audioPath = item.archiveAudioPath ? fileMap.get(item.archiveAudioPath) || null : null;
-          if (item.id && audioPath && item.status === "completed") restoredAudio.set(item.id, id);
+              ? { mode: "clone", text: safeText || "移动端音频", voiceAssetId: mappedVoiceId || "restored", direction: safeDirection, format }
+              : { mode: "preset", text: safeText || "移动端音频", voice: "mimo_default", direction: safeDirection, format };
+          const audioPath = typeof item.archiveAudioPath === "string" ? fileMap.get(item.archiveAudioPath) || null : null;
+          if (typeof item.id === "string" && item.id && audioPath && item.status === "completed") restoredAudio.set(item.id, id);
+          const deletedAt = boundedFiniteNumber(item.deletedAt, null);
+          const purgeAt = boundedFiniteNumber(item.purgeAt, null);
           tx.insert(generations).values({
             id,
             projectId,
             voiceAssetId: mappedVoiceId,
             mode,
-            model: item.model || (mode === "design" ? "mimo-v2.5-tts-voicedesign" : mode === "clone" ? "mimo-v2.5-tts-voiceclone" : "mimo-v2.5-tts"),
+            model: boundedString(item.model, 80) || (mode === "design" ? "mimo-v2.5-tts-voicedesign" : mode === "clone" ? "mimo-v2.5-tts-voiceclone" : "mimo-v2.5-tts"),
             status: item.status === "completed" ? "completed" : "failed",
             inputJson: JSON.stringify({ ...inputPayload, projectId: projectId || undefined }),
             audioPath,
             format,
-            usageJson: item.usage || null,
-            error: item.error || null,
-            elapsedMs: item.elapsedMs || null,
-            durationMs: item.durationMs || null,
-            voiceSnapshotJson: JSON.stringify({ id: mappedVoiceId || "mobile", name: item.voiceName || "移动端音色", kind: mode, origin: item.source || "user" }),
-            deletedAt: item.deletedAt && item.deletedAt > 0 ? item.deletedAt : null,
-            purgeAt: item.purgeAt && item.purgeAt > 0 ? item.purgeAt : null,
-            createdAt: item.createdAt || now,
+            usageJson: safeJsonString(item.usage, MAX_RESTORE_JSON_LEN, null),
+            error: typeof item.error === "string" && item.error ? item.error.slice(0, MAX_RESTORE_ERROR_LEN) : null,
+            elapsedMs: boundedFiniteNumber(item.elapsedMs, null),
+            durationMs: boundedFiniteNumber(item.durationMs, null),
+            voiceSnapshotJson: JSON.stringify({ id: mappedVoiceId || "mobile", name: safeVoiceName, kind: mode, origin: item.source === "official" || item.source === "builtin" ? item.source : "user" }),
+            deletedAt: deletedAt && deletedAt > 0 ? deletedAt : null,
+            purgeAt: purgeAt && purgeAt > 0 ? purgeAt : null,
+            createdAt: boundedFiniteNumber(item.createdAt, now),
           }).run();
         }
         relinkProjects(tx);
       });
-      return { projects: manifest.projects?.length || 0, voices: restoredVoices, generations: manifest.generations?.length || 0 };
+      return { projects: restoredProjects, voices: restoredVoices, generations: restoredGenerations };
     }
 
     const manifest = parsedManifest as BackupManifest;
@@ -303,18 +380,18 @@ export async function restoreBackup(bytes: Uint8Array) {
         if (!item || typeof item !== "object") continue;
         const id = crypto.randomUUID();
         if (typeof item.id === "string" && item.id) projectIds.set(item.id, id);
-        const voiceAssetId = typeof item.voiceAssetId === "string" && item.voiceAssetId ? item.voiceAssetId : null;
-        const segmentsJson = typeof item.segmentsJson === "string" ? item.segmentsJson : null;
+        const voiceAssetId = typeof item.voiceAssetId === "string" && item.voiceAssetId ? item.voiceAssetId.slice(0, 128) : null;
+        const segmentsJson = safeJsonString(item.segmentsJson, MAX_RESTORE_SEGMENTS_LEN, null);
         projectDrafts.push({ id, voiceId: voiceAssetId, segments: segmentsJson });
         tx.insert(projects).values({
           id,
           title: `${typeof item.title === "string" && item.title.trim() ? item.title.trim().slice(0, 100) : "恢复项目"} · 恢复`,
-          script: typeof item.script === "string" ? item.script : "",
+          script: boundedString(item.script, MAX_RESTORE_SCRIPT_LEN),
           defaultMode: item.defaultMode === "design" || item.defaultMode === "clone" ? item.defaultMode : "preset",
           voiceAssetId,
-          direction: typeof item.direction === "string" ? item.direction : "",
+          direction: boundedString(item.direction, 4000),
           segmentsJson,
-          createdAt: typeof item.createdAt === "number" && Number.isFinite(item.createdAt) ? item.createdAt : now,
+          createdAt: boundedFiniteNumber(item.createdAt, now),
           updatedAt: now,
         }).run();
       }
@@ -333,7 +410,7 @@ export async function restoreBackup(bytes: Uint8Array) {
           kind,
           name: `${typeof item.name === "string" && item.name.trim() ? item.name.trim().slice(0, 72) : "恢复音色"} · 恢复`,
           description: typeof item.description === "string" ? item.description.slice(0, 4000) : "",
-          recipeJson: typeof item.recipeJson === "string" ? item.recipeJson : null,
+          recipeJson: safeJsonString(item.recipeJson, MAX_RESTORE_JSON_LEN, null),
           samplePath,
           mimeType: safeMimeType,
           authorized: Boolean(item.authorized),
@@ -342,11 +419,11 @@ export async function restoreBackup(bytes: Uint8Array) {
           providerVoiceId: null,
           language: item.language === "en" ? "en" : "zh",
           gender: item.gender === "female" || item.gender === "male" ? item.gender : "neutral",
-          tagsJson: typeof item.tagsJson === "string" ? item.tagsJson : "[]",
-          previewText: typeof item.previewText === "string" ? item.previewText : null,
+          tagsJson: safeTagsArrayJson(item.tagsJson),
+          previewText: typeof item.previewText === "string" ? item.previewText.slice(0, 16000) : null,
           previewAudioPath,
           protected: false,
-          createdAt: typeof item.createdAt === "number" && Number.isFinite(item.createdAt) ? item.createdAt : now,
+          createdAt: boundedFiniteNumber(item.createdAt, now),
           updatedAt: now,
         }).run();
       }
@@ -373,14 +450,14 @@ export async function restoreBackup(bytes: Uint8Array) {
           projectId,
           voiceAssetId,
           mode,
-          model: typeof item.model === "string" && item.model ? item.model : "mimo-v2.5-tts",
+          model: typeof item.model === "string" && item.model ? item.model.slice(0, 80) : "mimo-v2.5-tts",
           status,
           audioPath,
           format,
-          usageJson: typeof item.usageJson === "string" ? item.usageJson : null,
+          usageJson: safeJsonString(item.usageJson, MAX_RESTORE_JSON_LEN, null),
           error: status === "failed" && (item.status === "queued" || item.status === "running")
-            ? (typeof item.error === "string" && item.error ? item.error : "备份恢复时中断")
-            : (typeof item.error === "string" ? item.error : null),
+            ? (typeof item.error === "string" && item.error ? item.error.slice(0, MAX_RESTORE_ERROR_LEN) : "备份恢复时中断")
+            : (typeof item.error === "string" ? item.error.slice(0, MAX_RESTORE_ERROR_LEN) : null),
           elapsedMs: typeof item.elapsedMs === "number" && Number.isFinite(item.elapsedMs) ? item.elapsedMs : null,
           durationMs: typeof item.durationMs === "number" && Number.isFinite(item.durationMs) ? item.durationMs : null,
           deletedAt: typeof item.deletedAt === "number" && Number.isFinite(item.deletedAt) ? item.deletedAt : null,

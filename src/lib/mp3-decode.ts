@@ -1,5 +1,6 @@
 import { MPEGDecoder } from "mpg123-decoder";
 import { pcm16ToWav } from "@/lib/storage";
+import { MAX_MERGED_AUDIO_BYTES } from "@/lib/wav-merge";
 
 export async function decodeMp3ToWav(bytes: Buffer): Promise<Buffer> {
   const decoder = new MPEGDecoder({ enableGapless: true });
@@ -8,8 +9,11 @@ export async function decodeMp3ToWav(bytes: Buffer): Promise<Buffer> {
     const decoded = decoder.decode(new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength));
     const channels = decoded.channelData;
     const frameCount = decoded.samplesDecoded;
-    if (!channels.length || frameCount <= 0 || !decoded.sampleRate) {
+    if (!channels.length || frameCount <= 0 || decoded.sampleRate < 8000 || decoded.sampleRate > 192000) {
       throw new Error("MP3 音频解码失败或内容为空");
+    }
+    if (frameCount * 2 > MAX_MERGED_AUDIO_BYTES) {
+      throw new Error("MP3 解码后的音频超过大小限制");
     }
     const pcm = Buffer.alloc(frameCount * 2);
     for (let i = 0; i < frameCount; i += 1) {

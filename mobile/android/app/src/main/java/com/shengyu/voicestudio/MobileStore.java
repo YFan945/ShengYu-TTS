@@ -112,7 +112,7 @@ final class MobileStore extends SQLiteOpenHelper {
     List<Generation> listGenerations(GenerationFilter f) {
         List<String> clauses=new ArrayList<>(); List<String> args=new ArrayList<>(); clauses.add(f.trash?"deleted_at>0":"deleted_at=0");
         if(f.projectId!=null&&!f.projectId.isEmpty()){clauses.add("project_id=?");args.add(f.projectId);}
-        if(!f.query.trim().isEmpty()){clauses.add("(text LIKE ? OR direction LIKE ? OR voice_name LIKE ? OR file_name LIKE ?)");String q="%"+f.query.trim()+"%";for(int i=0;i<4;i++)args.add(q);}
+        if(!f.query.trim().isEmpty()){clauses.add("(text LIKE ? ESCAPE '\\' OR direction LIKE ? ESCAPE '\\' OR voice_name LIKE ? ESCAPE '\\' OR file_name LIKE ? ESCAPE '\\')");String escaped=f.query.trim().replace("\\","\\\\").replace("%","\\%").replace("_","\\_");String q="%"+escaped+"%";for(int i=0;i<4;i++)args.add(q);}
         if(!f.mode.isEmpty()){clauses.add("mode=?");args.add(f.mode);} if(!f.source.isEmpty()){clauses.add("source=?");args.add(f.source);} if(!f.status.isEmpty()){clauses.add("status=?");args.add(f.status);}
         if(f.from>0){clauses.add("created_at>=?");args.add(String.valueOf(f.from));} if(f.to>0){clauses.add("created_at<=?");args.add(String.valueOf(f.to));}
         List<Generation> out=new ArrayList<>(); try(Cursor c=getReadableDatabase().query("generations",null,String.join(" AND ",clauses),args.toArray(new String[0]),null,null,"created_at DESC")){while(c.moveToNext())out.add(readGeneration(c));} return out;
@@ -228,7 +228,7 @@ final class MobileStore extends SQLiteOpenHelper {
         return input.toString();
     }
 
-    private String uniqueId(String table,String requested){String id=requested.isEmpty()?UUID.randomUUID().toString():requested;try(Cursor c=getReadableDatabase().rawQuery("SELECT 1 FROM "+table+" WHERE id=?",new String[]{id})){return c.moveToFirst()?UUID.randomUUID().toString():id;}}
+    private String uniqueId(String table,String requested){if(!"projects".equals(table)&&!"voices".equals(table)&&!"generations".equals(table))throw new IllegalArgumentException("Invalid table: "+table);String id=requested.isEmpty()?UUID.randomUUID().toString():requested;try(Cursor c=getReadableDatabase().rawQuery("SELECT 1 FROM "+table+" WHERE id=?",new String[]{id})){return c.moveToFirst()?UUID.randomUUID().toString():id;}}
     private long scalar(String sql){try(Cursor c=getReadableDatabase().rawQuery(sql,null)){return c.moveToFirst()?c.getLong(0):0;}}
     private List<Generation> listAllGenerations(){List<Generation>out=new ArrayList<>();try(Cursor c=getReadableDatabase().query("generations",null,null,null,null,null,"created_at DESC")){while(c.moveToNext())out.add(readGeneration(c));}return out;}
 

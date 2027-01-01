@@ -1,8 +1,9 @@
 const { app, autoUpdater: electronAutoUpdater, BrowserWindow, Menu, Notification, Tray, dialog, ipcMain, nativeImage, nativeTheme, shell } = require("electron");
-const { spawn } = require("node:child_process");
+const { execFileSync, spawn } = require("node:child_process");
 const { createHmac, randomBytes, timingSafeEqual } = require("node:crypto");
 const { createServer } = require("node:net");
 const { existsSync, mkdirSync, readFileSync, writeFileSync, appendFileSync, renameSync, statSync } = require("node:fs");
+const { userInfo } = require("node:os");
 const path = require("node:path");
 const http = require("node:http");
 const MIMO_CONSOLE_URL = "https://mimo.mi.com/platform/console/api-keys";
@@ -263,6 +264,22 @@ function parseEnvFile(file) {
   }
 }
 
+function restrictSecretFilePermissions(file) {
+  if (process.platform !== "win32") return;
+  try {
+    const { username } = userInfo();
+    if (!username) return;
+    const principal = process.env.USERDOMAIN ? `${process.env.USERDOMAIN}\\${username}` : username;
+    execFileSync(
+      "icacls",
+      [file, "/inheritance:r", "/grant:r", `${principal}:(R,W)`, "*S-1-5-18:(F)", "*S-1-5-32-544:(F)"],
+      { windowsHide: true, timeout: 5000, stdio: "ignore" },
+    );
+  } catch {
+    // 非 NTFS 磁盘或受限环境下不阻断启动。
+  }
+}
+
 function loadLocalConfiguration() {
   const userConfig = path.join(app.getPath("userData"), ".env.local");
   if (!existsSync(userConfig)) {
@@ -273,6 +290,7 @@ function loadLocalConfiguration() {
       "",
     ].join("\r\n"), { encoding: "utf8", mode: 0o600 });
   }
+  restrictSecretFilePermissions(userConfig);
   parseEnvFile(userConfig);
   if (!app.isPackaged) {
     parseEnvFile(path.join(process.cwd(), ".env.local"));

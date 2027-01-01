@@ -254,12 +254,34 @@ FunctionEnd
     StrCpy $ShengYuDeleteDataRequested ${BST_CHECKED}
   ${EndIf}
   ${If} $ShengYuDeleteDataRequested == ${BST_CHECKED}
+    ${If} $ShengYuDataDir == ""
+      Goto data_marker_missing
+    ${EndIf}
+    GetFullPathName $ShengYuDataDir "$ShengYuDataDir"
+    StrLen $0 $ShengYuDataDir
+    ${If} $0 > 3
+      StrCpy $1 $ShengYuDataDir 1 -1
+      ${If} $1 == "\"
+        StrCpy $ShengYuDataDir $ShengYuDataDir -1
+        StrLen $0 $ShengYuDataDir
+      ${EndIf}
+    ${EndIf}
+    ${If} $0 <= 3
+    ${OrIf} $ShengYuDataDir == "$PROFILE"
+    ${OrIf} $ShengYuDataDir == "$APPDATA"
+    ${OrIf} $ShengYuDataDir == "$LOCALAPPDATA"
+    ${OrIf} $ShengYuDataDir == "$WINDIR"
+    ${OrIf} $ShengYuDataDir == "$PROGRAMFILES"
+    ${OrIf} $ShengYuDataDir == "$PROGRAMFILES64"
+    ${OrIf} $ShengYuDataDir == "$INSTDIR"
+      Goto data_marker_missing
+    ${EndIf}
     IfFileExists "$ShengYuDataDir\.shengyu-data-root" 0 data_marker_missing
     RMDir /r "$ShengYuDataDir"
     DeleteRegKey HKCU "Software\ShengYu\VoiceStudio"
     Goto data_cleanup_done
     data_marker_missing:
-      MessageBox MB_ICONEXCLAMATION|MB_OK "未找到声屿数据目录安全标记，已停止删除数据；应用核心代码仍会正常卸载。"
+      MessageBox MB_ICONEXCLAMATION|MB_OK "未找到声屿数据目录安全标记或路径无效，已停止删除数据；应用核心代码仍会正常卸载。"
     data_cleanup_done:
   ${EndIf}
   shengyu_uninstall_done:

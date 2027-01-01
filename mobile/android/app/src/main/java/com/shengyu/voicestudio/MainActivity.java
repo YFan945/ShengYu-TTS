@@ -2003,7 +2003,13 @@ public class MainActivity extends Activity {
         File dir=new File(getFilesDir(),folder);if(!dir.exists()&&!dir.mkdirs())throw new IOException("无法创建本机音色目录。");byte[] bytes=readAllBytes(source);if(!isWav(bytes)&&!isMp3(bytes))throw new IllegalArgumentException("克隆样本仅支持真实的 MP3 或 WAV 文件。");String extension=isWav(bytes)?".wav":".mp3";File file=new File(dir,safeName(name)+"-"+System.currentTimeMillis()+extension);try(OutputStream output=new java.io.FileOutputStream(file)){output.write(bytes);}return Uri.fromFile(file);
     }
 
-    private String safeName(String name){String value=name.replaceAll("[^\\p{L}\\p{N}._-]+","-");return value.isEmpty()?"voice":value;}
+    private String safeName(String name){
+        if (name == null) return "voice";
+        String value = name.replaceAll("[^\\p{L}\\p{N}._-]+", "-").replaceAll("^\\.+|\\.+$", "");
+        if (value.length() > 64) value = value.substring(0, 64);
+        if (value.isEmpty() || ".".equals(value) || "..".equals(value)) return "voice";
+        return value;
+    }
     private String sampleFingerprint(Uri uri,String name,String note,String preview)throws Exception{MessageDigest digest=MessageDigest.getInstance("SHA-256");digest.update(readAllBytes(uri));digest.update(("\n"+name+"\n"+note+"\n"+preview).getBytes(StandardCharsets.UTF_8));StringBuilder out=new StringBuilder();for(byte value:digest.digest())out.append(String.format(Locale.ROOT,"%02x",value));return out.toString();}
 
     private void previewSelectedVoice(){if(selectedVoiceOption!=null)previewVoice(selectedVoiceOption,selectedVoiceOption.previewText);}
@@ -2702,6 +2708,7 @@ public class MainActivity extends Activity {
             try {
                 java.net.URL url = new java.net.URL("https://api.github.com/repos/YFan945/ShengYu-TTS/releases/latest");
                 conn = (java.net.HttpURLConnection) url.openConnection();
+                conn.setInstanceFollowRedirects(false);
                 conn.setRequestMethod("GET");
                 conn.setConnectTimeout(10000);
                 conn.setReadTimeout(10000);
@@ -2721,7 +2728,10 @@ public class MainActivity extends Activity {
                 org.json.JSONObject json = new org.json.JSONObject(baos.toString("UTF-8"));
                 String tag = json.optString("tag_name", "").trim();
                 String latest = tag.startsWith("v") || tag.startsWith("V") ? tag.substring(1) : tag;
-                String htmlUrl = json.optString("html_url", "https://github.com/YFan945/ShengYu-TTS/releases");
+                final String fallbackReleasesUrl = "https://github.com/YFan945/ShengYu-TTS/releases";
+                final String allowedRepoPrefix = "https://github.com/YFan945/ShengYu-TTS/";
+                String rawHtmlUrl = json.optString("html_url", fallbackReleasesUrl);
+                String htmlUrl = rawHtmlUrl.startsWith(allowedRepoPrefix) ? rawHtmlUrl : fallbackReleasesUrl;
                 String apkUrl = htmlUrl;
                 org.json.JSONArray assets = json.optJSONArray("assets");
                 if (assets != null) {
@@ -2729,7 +2739,7 @@ public class MainActivity extends Activity {
                         org.json.JSONObject asset = assets.optJSONObject(i);
                         if (asset != null && asset.optString("name", "").toLowerCase(java.util.Locale.ROOT).endsWith(".apk")) {
                             String dl = asset.optString("browser_download_url", "");
-                            if (dl.startsWith("https://")) { apkUrl = dl; break; }
+                            if (dl.startsWith(allowedRepoPrefix)) { apkUrl = dl; break; }
                         }
                     }
                 }
@@ -2828,6 +2838,13 @@ public class MainActivity extends Activity {
             host.matches("^f[cd][0-9a-f]{2}:.*") ||
             host.matches("^fe[89ab][0-9a-f]:.*") ||
             host.matches("^ff[0-9a-f]{2}:.*") ||
+            host.matches("^64:ff9b(?::1)?:.*") ||
+            host.matches("^100::.*") ||
+            host.matches("^2001:db8:.*") ||
+            host.matches("^2002:.*") ||
+            host.matches("^192\\.0\\.[02]\\..*") ||
+            host.matches("^198\\.(?:1[89]|51\\.100)\\..*") ||
+            host.matches("^203\\.0\\.113\\..*") ||
             host.startsWith("::ffff:")) {
             throw new IllegalArgumentException("API Base URL 不能指向本机、私有内网或链路本地地址。");
         }
@@ -2843,14 +2860,27 @@ public class MainActivity extends Activity {
         if (raw.length == 4) {
             int a = raw[0] & 0xff;
             int b = raw[1] & 0xff;
+            int c = raw[2] & 0xff;
             if (a == 0 || a == 10 || a == 127 || (a == 100 && b >= 64 && b <= 127)
                 || (a == 169 && b == 254) || (a == 172 && b >= 16 && b <= 31)
-                || (a == 192 && b == 168) || a >= 224) {
+                || (a == 192 && b == 0 && (c == 0 || c == 2))
+                || (a == 192 && b == 168)
+                || (a == 198 && (b == 18 || b == 19))
+                || (a == 198 && b == 51 && c == 100)
+                || (a == 203 && b == 0 && c == 113)
+                || a >= 224) {
                 return true;
             }
         } else if (raw.length == 16) {
-            int first = raw[0] & 0xff;
-            if ((first & 0xfe) == 0xfc) return true; // fc00::/7 ULA
+            int b0 = raw[0] & 0xff;
+            int b1 = raw[1] & 0xff;
+            int b2 = raw[2] & 0xff;
+            int b3 = raw[3] & 0xff;
+            if ((b0 & 0xfe) == 0xfc) return true; // fc00::/7 ULA
+            if (b0 == 0x00 && b1 == 0x64 && b2 == 0xff && b3 == 0x9b) return true; // 64:ff9b::/96 & 64:ff9b:1::/48 NAT64
+            if (b0 == 0x01 && b1 == 0x00 && b2 == 0x00 && b3 == 0x00 && raw[4] == 0 && raw[5] == 0 && raw[6] == 0 && raw[7] == 0) return true; // 100::/64
+            if (b0 == 0x20 && b1 == 0x01 && b2 == 0x0d && b3 == 0xb8) return true; // 2001:db8::/32
+            if (b0 == 0x20 && b1 == 0x02) return true; // 2002::/16 6to4
         }
         return false;
     }

@@ -1,9 +1,14 @@
 import "server-only";
 
+import { execFile } from "node:child_process";
 import { mkdir, readFile, rename, unlink, writeFile } from "node:fs/promises";
+import { userInfo } from "node:os";
 import { dirname, join, resolve } from "node:path";
+import { promisify } from "node:util";
 import { z } from "zod";
 import { DEFAULT_MIMO_BASE, normalizeMimoBase } from "@/lib/mimo-base";
+
+const execFileAsync = promisify(execFile);
 
 export const settingsSchema = z.object({
   closeBehavior: z.enum(["ask", "exit", "background"]).default("ask"),
@@ -42,11 +47,28 @@ export async function readAppSettings(): Promise<AppSettings> {
   }
 }
 
-async function atomicWrite(file: string, value: string) {
+async function restrictSecretFilePermissions(file: string) {
+  if (process.platform !== "win32") return;
+  try {
+    const { username } = userInfo();
+    if (!username) return;
+    const principal = process.env.USERDOMAIN ? `${process.env.USERDOMAIN}\\${username}` : username;
+    await execFileAsync(
+      "icacls",
+      [file, "/inheritance:r", "/grant:r", `${principal}:(R,W)`, "*S-1-5-18:(F)", "*S-1-5-32-544:(F)"],
+      { windowsHide: true, timeout: 5000 },
+    );
+  } catch {
+    // 非 NTFS 磁盘或受限环境下不阻断配置保存。
+  }
+}
+
+async function atomicWrite(file: string, value: string, restrictWindowsAcl = false) {
   await mkdir(dirname(file), { recursive: true });
   const temporary = file + "." + crypto.randomUUID() + ".tmp";
   try {
     await writeFile(temporary, value, { encoding: "utf8", flag: "wx", mode: 0o600 });
+    if (restrictWindowsAcl) await restrictSecretFilePermissions(temporary);
     await rename(temporary, file);
   } finally {
     await unlink(temporary).catch(() => undefined);
@@ -96,7 +118,7 @@ export function updateMimoConfiguration(input: { apiKey?: string; clearApiKey?: 
     const apiKey = input.clearApiKey ? "" : input.apiKey?.trim() || undefined;
     const values: Record<string, string> = { MIMO_API_BASE: input.apiBase };
     if (apiKey !== undefined) values.MIMO_API_KEY = apiKey;
-    await atomicWrite(ENV_FILE, updateEnvText(source, values));
+    await atomicWrite(ENV_FILE, updateEnvText(source, values), true);
 
     process.env.MIMO_API_BASE = input.apiBase;
     if (input.clearApiKey) delete process.env.MIMO_API_KEY;
